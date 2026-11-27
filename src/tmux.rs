@@ -204,7 +204,9 @@ const PANE_FMT: &str = concat!(
     "#{window_zoomed_flag}\t",
     "#{@ccmux_detached}\t",
     "#{@ccmux_jump_from}\t",
-    "#{@ccmux_pi_session}",
+    "#{@ccmux_pi_session}\t",
+    "#{window_layout}\t",
+    "#{@ccmux_narrow_saved}",
 );
 
 const PANE_FIELDS: usize = 14;
@@ -428,6 +430,13 @@ pub struct PaneInfo {
     pub jump_from: Option<PaneId>,
     /// Session file reported by the Pi extension running in this pane.
     pub pi_session: Option<String>,
+    /// `#{window_layout}` of this pane's window: the unzoomed layout, even
+    /// while zoomed. Window-level, so every pane of a window carries the same
+    /// value; the narrow layout records it on the way in (§13.6).
+    pub window_layout: Option<String>,
+    /// `#{@ccmux_narrow_saved}` (`OPT_NARROW_SAVED`) of this pane's window,
+    /// raw. Present exactly while the window is in the narrow layout.
+    pub narrow_saved: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -928,6 +937,9 @@ fn parse_pane_line(line: &str) -> Result<PaneInfo, TmuxError> {
     let pi_session = parts.get(15)
         .filter(|path| crate::pi::valid_session_path(path))
         .map(|path| (*path).to_owned());
+    let nonempty = |i: usize| parts.get(i).filter(|v| !v.is_empty()).map(|v| (*v).to_owned());
+    let window_layout = nonempty(16);
+    let narrow_saved = nonempty(17);
 
     Ok(PaneInfo {
         id,
@@ -947,6 +959,8 @@ fn parse_pane_line(line: &str) -> Result<PaneInfo, TmuxError> {
         shell,
         jump_from,
         pi_session,
+        window_layout,
+        narrow_saved,
     })
 }
 
@@ -1257,7 +1271,7 @@ impl SplitDir {
 /// Window extent implied by a WINDOW-SCOPED pane slice, as `(cols, rows)`.
 /// tmux reports no window geometry in `PANE_FMT`, but the panes tile the
 /// window exactly, so the maxima of `left + width` and `top + height` are it.
-fn window_extent(panes: &[PaneInfo]) -> (u16, u16) {
+pub fn window_extent(panes: &[PaneInfo]) -> (u16, u16) {
     let cols = panes.iter().map(|p| p.left.saturating_add(p.width)).max().unwrap_or(0);
     let rows = panes.iter().map(|p| p.top.saturating_add(p.height)).max().unwrap_or(0);
     (cols, rows)
@@ -1883,9 +1897,9 @@ pub const OPT_PANE_PICK: &str = "@ccmux_pick";
 /// Present exactly while a pick is on screen — or after a sidebar died
 /// mid-pick, which is what makes it healable.
 pub const OPT_PICK_SAVED: &str = "@ccmux_pick_saved";
-/// The two real tmux options the picker may write. The ONLY non-`@` options
-/// any helper in this file sets after session creation; `set_border_option`
-/// refuses every other name.
+/// The two real tmux options the picker and the narrow layout may write. The
+/// ONLY non-`@` options any helper in this file sets after session creation;
+/// `set_border_option` refuses every other name.
 const BORDER_STATUS: &str = "pane-border-status";
 const BORDER_FORMAT: &str = "pane-border-format";
 /// Prints a pane's label, reversed and bold, and nothing at all on a pane
@@ -2046,6 +2060,93 @@ pub fn clear_pick_labels(session: &str, window: &WindowId, labelled: &[PaneId]) 
 
 fn parse_pick_saved(raw: &str) -> Option<PickSaved> {
     serde_json::from_str::<PickSaved>(raw).ok().filter(|s| s.v == PICK_SAVED_VERSION)
+}
+
+// ── The narrow layout (§13) ─────────────────────────────────────────────────
+//
+// The same displace-and-restore contract as the picker's labels: the border
+// options are recorded at WINDOW level before the first write, and the record
+// outlives the process, so a sidebar started in a narrow window (after `R` or
+// a crash) finds what it needs to put the window back.
+
+/// WINDOW-scoped: what the narrow layout displaced, as `narrow::Saved` JSON.
+/// Present exactly while the window is in the narrow layout.
+pub const OPT_NARROW_SAVED: &str = "@ccmux_narrow_saved";
+/// PANE-scoped: a content pane's border title while narrow.
+pub const OPT_PANE_TITLE: &str = "@ccmux_title";
+
+/// The sidebar's row of a fresh listing, or the R2 refusal.
+fn live_sidebar<'a>(live: &'a [PaneInfo], session: &str, sidebar: &PaneId) -> Result<&'a PaneInfo, TmuxError> {
+    live.iter()
+        .find(|p| &p.id == sidebar)
+        .ok_or_else(|| TmuxError::BadTarget(format!("pane {sidebar} is not in tmux session {session:?}")))
+}
+
+/// Turn on the narrow layout's border titles in `sidebar`'s window, after
+/// recording the window-level border options and `wide` (§13.6). A window
+/// that already holds a record keeps it: its border values are the narrow
+/// layout's own by then, and the record holds the operator's.
+pub fn enter_narrow(session: &str, sidebar: &PaneId, wide: (String, Vec<String>), format: &str) -> Result<(), TmuxError> {
+    let live = list_panes_in_session(session)?;
+    live_sidebar(&live, session, sidebar)?;
+    if window_level(sidebar, OPT_NARROW_SAVED)?.is_none() {
+        let (layout, panes) = wide;
+        let status = window_level(sidebar, BORDER_STATUS)?;
+        let saved = crate::narrow::Saved::new(layout, panes, status, window_level(sidebar, BORDER_FORMAT)?);
+        // BEFORE the first border write, as `show_pick_labels` does.
+        tmux(&["set-option", "-w", "-t", sidebar.as_str(), OPT_NARROW_SAVED, &saved.to_json()])?;
+    }
+    set_border_option(sidebar, BORDER_STATUS, Some("top"))?;
+    set_border_option(sidebar, BORDER_FORMAT, Some(format))
+}
+
+/// Put `sidebar`'s window back: the border options from `saved`, then
+/// `layout`, then every title in the window off, and the record last, so a
+/// failure part-way leaves the record for the next tick to finish from.
+/// Borders before the layout, because turning `pane-border-status` off gives
+/// the top row of panes a row back and the layout must land after that.
+pub fn leave_narrow(
+    session: &str,
+    sidebar: &PaneId,
+    saved: &crate::narrow::Saved,
+    layout: Option<&str>,
+) -> Result<(), TmuxError> {
+    let live = list_panes_in_session(session)?;
+    let window = live_sidebar(&live, session, sidebar)?.window_id.clone();
+    set_border_option(sidebar, BORDER_STATUS, saved.status.as_deref())?;
+    set_border_option(sidebar, BORDER_FORMAT, saved.format.as_deref())?;
+    if let Some(layout) = layout {
+        apply_layout(session, sidebar, layout)?;
+    }
+    for pane in live.iter().filter(|p| p.window_id == window) {
+        // A pane that died since the listing took its option with it.
+        let _ = tmux(&["set-option", "-p", "-u", "-t", pane.id.as_str(), OPT_PANE_TITLE]);
+    }
+    tmux(&["set-option", "-w", "-u", "-t", sidebar.as_str(), OPT_NARROW_SAVED]).map(|_| ())
+}
+
+/// Set (`Some`) or unset (`None`) `@ccmux_title` on each pane, for the panes
+/// of `sidebar`'s window only: one enumeration proves them all (R2).
+pub fn set_pane_titles(session: &str, sidebar: &PaneId, titles: &[(PaneId, Option<String>)]) -> Result<(), TmuxError> {
+    let live = list_panes_in_session(session)?;
+    let window = live_sidebar(&live, session, sidebar)?.window_id.clone();
+    for (pane, title) in titles {
+        if !live.iter().any(|p| &p.id == pane && p.window_id == window) {
+            return Err(TmuxError::BadTarget(format!("pane {pane} is not in the sidebar's window")));
+        }
+        match title {
+            Some(t) => tmux(&["set-option", "-p", "-t", pane.as_str(), OPT_PANE_TITLE, t])?,
+            None => tmux(&["set-option", "-p", "-u", "-t", pane.as_str(), OPT_PANE_TITLE])?,
+        };
+    }
+    Ok(())
+}
+
+/// `resize-pane -Z -t <pane>`: zoom `pane`, or release the window's zoom.
+/// R2-gated.
+pub fn toggle_zoom(session: &str, pane: &PaneId) -> Result<(), TmuxError> {
+    assert_in_session(pane, session)?;
+    tmux(&["resize-pane", "-Z", "-t", pane.as_str()]).map(|_| ())
 }
 
 // ── The pane map ────────────────────────────────────────────────────────────
@@ -2801,7 +2902,7 @@ mod tests {
             window_viewers: Some(1),
             window_zoomed: false,
             detached: false,
-            shell: false, jump_from: None, pi_session: None,
+            shell: false, jump_from: None, pi_session: None, window_layout: None, narrow_saved: None,
         }
     }
 
@@ -2875,7 +2976,7 @@ mod tests {
             window_viewers: Some(1),
             window_zoomed: false,
             detached: false,
-            shell: false, jump_from: None, pi_session: None,
+            shell: false, jump_from: None, pi_session: None, window_layout: None, narrow_saved: None,
         }
     }
 

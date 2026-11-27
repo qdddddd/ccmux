@@ -12,6 +12,7 @@ mod app;
 mod codex;
 mod pi;
 mod model;
+mod narrow;
 mod restart;
 mod settings;
 mod tmux;
@@ -53,6 +54,11 @@ pub struct Cli {
     /// Pinned sidebar width in columns
     #[arg(long, default_value_t = WIDTH_DEFAULT, global = true)]
     pub width: u16,
+
+    /// Stack the panes under a full-width sidebar in windows narrower than
+    /// this many columns; 0 never does
+    #[arg(long, default_value_t = narrow::NARROW_BELOW_DEFAULT, global = true, value_name = "COLS")]
+    pub narrow_below: u16,
 
     /// Use the light palette (the default)
     #[arg(long, global = true, conflicts_with = "dark")]
@@ -222,6 +228,9 @@ fn sidebar_command(cli: &Cli, width: u16, codex: &settings::CodexSettings) -> an
         parts.push("--socket");
         parts.push(sock);
     }
+    let narrow_below = cli.narrow_below.to_string();
+    parts.push("--narrow-below");
+    parts.push(&narrow_below);
     codex.command(std::path::Path::new(exe), parts.into_iter().skip(1).map(Into::into))
         .ok_or_else(|| anyhow!("sidebar arguments are not valid UTF-8"))
 }
@@ -476,6 +485,7 @@ fn run_sidebar(cli: &Cli, interval_ms: u64, codex: &settings::CodexSettings) -> 
     // the module DAG stays acyclic.
     app.codex.settings = codex.clone();
     app.sidebar_cmd = sidebar_command(cli, width, codex).ok();
+    app.narrow.below = cli.narrow_below;
 
     install_panic_hook();
     enable_raw_mode().context("cannot enter raw mode")?;
@@ -667,7 +677,13 @@ fn event_loop(terminal: &mut Tui, app: &mut app::App) -> anyhow::Result<()> {
                         needs_draw = true;
                     }
                 }
-                Event::Resize(..) => needs_draw = true,
+                // The window changed size: §13 decides its layout now.
+                Event::Resize(..) => {
+                    app.on_resize();
+                    needs_draw = true;
+                }
+                // Narrow, the pane focus went to takes the stage now (§13.4).
+                Event::FocusLost => app.on_focus_lost(),
                 _ => {}
             }
         }
@@ -907,6 +923,7 @@ mod tests {
         let cli = Cli::try_parse_from(["ccmux", "--dark", "-L", "ccmux"]).expect("parse");
         let cmd = sidebar_command(&cli, 34, &settings::CodexSettings::default()).expect("build");
         assert!(cmd.contains(" sidebar --session ccmux --width 34 --dark --socket ccmux"));
+        assert!(cmd.contains(" --narrow-below 90 "), "every sidebar shares the threshold");
         assert!(cmd.ends_with("--codex-url= --codex-token-file="));
     }
 
@@ -1001,7 +1018,7 @@ mod tests {
             window_viewers: Some(1),
             window_zoomed: false,
             detached: false,
-            shell: false, jump_from: None, pi_session: None,
+            shell: false, jump_from: None, pi_session: None, window_layout: None, narrow_saved: None,
         }
     }
 
