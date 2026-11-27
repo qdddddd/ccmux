@@ -1075,7 +1075,7 @@ mod tests {
             window_viewers: Some(1),
             window_zoomed: false,
             detached: false,
-            shell: false, jump_from: None, pi_session: None,
+            shell: false, jump_from: None, pi_session: None, window_layout: None, narrow_saved: None,
         }
     }
 

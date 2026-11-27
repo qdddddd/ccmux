@@ -594,6 +594,11 @@ fn group_header_line(g: Group, count: usize, w: usize, p: &Palette) -> Line<'sta
 /// symptom was identical: a purple `?` filed under Idle. `App::note_drift` is
 /// what now makes the next one announce itself instead of hiding in plain
 /// sight — see the note there.
+/// The row's status glyph alone, for a pane's border title (§13.4).
+pub fn title_glyph(sess: &Session) -> &'static str {
+    status_glyph(sess, &Palette::light()).0
+}
+
 fn status_glyph(sess: &Session, p: &Palette) -> (&'static str, Color) {
     if matches!(sess.state, Some(State::Done)) {
         return ("✓", p.green);
@@ -1099,6 +1104,21 @@ const HINTS: &[(&str, &str)] = &[
     // and `C-x` already are.
     ("R", "restart"),
 ];
+/// The hint line in the narrow layout (§13.5): the strip is window-wide, so
+/// the verbs that only exist there lead and the rest follow in `HINTS` order.
+const NARROW_HINTS: &[(&str, &str)] = &[
+    ("⏎", "view"),
+    ("w", "list"),
+    ("z", "full"),
+    ("x", "close"),
+    ("t", "tab"),
+    ("d/u", "hide"),
+    ("C-x", "stop"),
+    ("n", "new"),
+    ("L", "logs"),
+    ("/", "filter"),
+    ("R", "restart"),
+];
 /// Pinned to the rail at every width that can hold it.
 const HELP_HINT: &str = "? help";
 
@@ -1194,10 +1214,12 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &App, p: &Palette) {
     // at all; below that the pinned help key is the whole footer.
     if w >= MARGIN_MIN {
         let budget = w - m - hw - 1; // the rail, plus at least one blank column
-        for &(key, text) in HINTS {
+        let hints = if app.narrow.on { NARROW_HINTS } else { HINTS };
+        for &(key, text) in hints {
             let text = match (pi_selected, key) {
                 (true, "C-x") => "delete file",
                 (true, "L") => continue,
+                (_, "w") if app.narrow.on && app.narrow.tall => "back",
                 _ => text,
             };
             let pair = display_width(key) + 1 + display_width(text);
@@ -1290,7 +1312,8 @@ const KEYS: &[(&str, &str)] = &[
     ("/", "filter"),
     ("r", "refresh + re-even panes"),
     ("R", "restart ccmux + agents"),
-    ("w", "toggle full width"),
+    ("w", "full width / tall list"),
+    ("z", "zoom the stage (narrow)"),
     ("?", "this help"),
     ("q", "quit sidebar"),
     ("Esc", "cancel window/filter"),
@@ -1697,6 +1720,7 @@ mod tests {
             open: std::collections::BTreeMap::new(),
             width_opt: None,
             width_override: None,
+            narrow: crate::app::narrow::Narrow::default(),
             sidebar_cmd: None,
             own_state_loaded: true,
             migrated: true,
@@ -1767,7 +1791,7 @@ mod tests {
             window_viewers: Some(1),
             window_zoomed: false,
             detached: false,
-            shell: false, jump_from: None, pi_session: None,
+            shell: false, jump_from: None, pi_session: None, window_layout: None, narrow_saved: None,
         }
     }
 

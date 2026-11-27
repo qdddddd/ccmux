@@ -10,6 +10,8 @@ pub mod providers;
 use providers::{CodexPoll, Diagnostics};
 pub mod unread;
 use unread::Unread;
+pub mod narrow;
+use narrow::{Narrow, Pass};
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -577,6 +579,9 @@ pub struct App {
     /// next `w`. This process's only: `@ccmux_width` is session-wide and
     /// would widen every tab's sidebar, and `R` starts it over at `None`.
     pub width_override: Option<u16>,
+    /// The narrow layout (§13): its threshold, whether the window is in it,
+    /// and the stage.
+    pub narrow: Narrow,
     /// The shell command that starts a sidebar, handed down by `main.rs` so
     /// `t` can give the tab it creates its own sidebar. `app` never imports
     /// `main`; the DAG stays acyclic.
@@ -826,6 +831,7 @@ impl App {
             open: BTreeMap::new(),
             width_opt: None,
             width_override: None,
+            narrow: Narrow::default(),
             sidebar_cmd: None,
             own_state_loaded: false,
             migrated: false,
@@ -989,8 +995,9 @@ impl App {
         self.save_hidden_now();
         self.save_unread_now();
 
-        // 7 — unconditional (§1.3); this is what heals a manual resize.
-        self.pin_sidebar();
+        // 7 — unconditional (§1.3); this is what heals a manual resize. The
+        //     pin while the window is wide, the stack while it is narrow (§13).
+        self.lay_out_for(Pass::Tick);
 
         // 8
         self.last_poll = Instant::now();
@@ -2041,7 +2048,7 @@ impl App {
         let Some((sel, cmd)) = self.open_guards(None) else {
             return;
         };
-        let Some(anchor) = self.split_anchor() else {
+        let Some((anchor, dir)) = self.open_target(dir) else {
             self.flash("no pane to split — sidebar unmapped", MsgLevel::Error);
             return;
         };
@@ -2062,6 +2069,11 @@ impl App {
     /// opened since would have none.
     pub fn act_open_pick(&mut self, dir: SplitDir) {
         self.unread_seen_selected();
+        // Narrow, side by side means nothing and there is no picker (§13.5).
+        if self.narrow.on {
+            self.act_open(dir);
+            return;
+        }
         let Some((sel, cmd)) = self.open_guards(None) else {
             return;
         };
@@ -2199,8 +2211,12 @@ impl App {
                 // §1.4: `v` built a row, `s` a column — even that axis, then
                 // pin. The pin is a no-op afterwards because `even_content`
                 // laid the sidebar out at the width it is about to ask for.
+                // Narrow, the new pane takes the stage instead (§13.5).
+                if self.narrow.on {
+                    self.narrow.stage = Some(pane.clone());
+                }
                 self.even_content(Some(dir.shape()), Force::No);
-                self.pin_sidebar();
+                self.lay_out();
                 // `session_label`, as every other flash names a session: an
                 // unbounded name pushed `in pane N` off the default sidebar.
                 let label = session_label(sel);
@@ -2316,7 +2332,7 @@ impl App {
             self.flash(format!("jump failed: {}", tmux_msg(&e)), MsgLevel::Error);
         }
         self.refresh_panes();
-        self.pin_sidebar();
+        self.lay_out();
         self.flash(format!("opened {} in tab {index}", session_label(&sel)), MsgLevel::Info);
     }
 
@@ -2363,8 +2379,14 @@ impl App {
         };
         let was_zoomed = tmux::window_zoomed(&self.panes, &sb);
         let before = self.geometry();
-        self.even_content(None, Force::Yes);
-        self.pin_sidebar_with(Force::Yes);
+        // Narrow, `r` re-applies the stack; the layout pass also decides the
+        // mode first, so a window that narrowed since the last tick is not
+        // evened as a wide one.
+        self.lay_out();
+        if !self.narrow.on {
+            self.even_content(None, Force::Yes);
+            self.pin_sidebar_with(Force::Yes);
+        }
         self.refresh_panes();
         if before == self.geometry() {
             return;
@@ -2422,7 +2444,14 @@ impl App {
         match self.pane_of(provider, &session_id) {
             // Already open: jump rather than re-split. A UX preference, not a
             // correctness requirement — double-attach is legal (PROBE §3).
-            Some(pane) => self.jump_to_ccmux_pane(&pane),
+            // Narrow, the pane jumped to is the stage at once (§13.5).
+            Some(pane) => {
+                self.jump_to_ccmux_pane(&pane);
+                if self.narrow.on {
+                    self.refresh_panes();
+                    self.lay_out();
+                }
+            }
             None => self.act_open(SplitDir::Vertical),
         }
     }
@@ -2508,6 +2537,7 @@ impl App {
         }
         let killed_here = self.sidebar_window().is_some()
             && tmux::window_of(&self.panes, pane) == self.sidebar_window();
+        self.narrow_succeed(pane);
         (self.kill_pane)(&self.tmux_session, pane).map_err(KillRefused::Tmux)?;
         if self.map.get(pane).is_some() {
             self.map.remove(pane);
@@ -2532,7 +2562,7 @@ impl App {
         if killed_here {
             self.even_content(None, Force::No);
         }
-        self.pin_sidebar();
+        self.lay_out();
     }
 
     /// `Ctrl+X`'s second press, after `claude rm` returned Ok: close every
@@ -4087,7 +4117,7 @@ impl App {
         let path = catalog.new_session_path(&cwd).map_err(|error| error.to_string())?;
         let cmd = agents::new_pi_pane_cmd(&cwd, &path);
         self.refresh_panes();
-        let anchor = self.split_anchor().ok_or("no pane to split — sidebar unmapped")?;
+        let (anchor, dir) = self.open_target(SplitDir::Vertical).ok_or("no pane to split — sidebar unmapped")?;
         let session = Session {
             provider: Provider::Pi,
             codex: None,
@@ -4101,7 +4131,7 @@ impl App {
             status: model::Status::Idle,
             state: None,
         };
-        let pane = self.split_session(&session, &cmd, &anchor, SplitDir::Vertical)
+        let pane = self.split_session(&session, &cmd, &anchor, dir)
             .map_err(|(text, _)| text)?;
         if let Err(error) = tmux::select_pane(&self.tmux_session, &pane) {
             self.flash(format!("opened Pi session, but focus failed: {}", tmux_msg(&error)), MsgLevel::Warn);
@@ -4876,7 +4906,8 @@ impl App {
     /// `pin_sidebar` re-asserts — so the layout this writes is a fixed point of
     /// the per-tick pin by construction, not by luck.
     fn even_content(&self, want: Option<tmux::ContentShape>, force: Force) {
-        if self.degraded {
+        // Narrow, the stack is the layout (§13.7).
+        if self.degraded || self.narrow.on {
             return;
         }
         let (Some(sb), Some(cols)) = (&self.sidebar_pane, self.pinned_width()) else {
@@ -4943,7 +4974,8 @@ impl App {
 
     /// `pin_sidebar`, with the two gates the tick needs and `=` does not.
     fn pin_sidebar_with(&self, force: Force) {
-        if self.degraded {
+        // Narrow, a `resize-pane -x` would break the stack (§13.7).
+        if self.degraded || self.narrow.on {
             return;
         }
         let Some(sb) = self.sidebar_pane.as_ref() else {
@@ -5079,6 +5111,15 @@ impl App {
     /// other window and step 2's `max_by_key` happily returns a pane the
     /// operator cannot see, so `v`/`s`/`Enter` opens Claude into a window they
     /// are not looking at.
+    /// Where an open that asks for `dir` splits: `split_anchor` in `dir`, or,
+    /// in the narrow layout, below the stage whatever was asked (§13.5).
+    fn open_target(&self, dir: SplitDir) -> Option<(PaneId, SplitDir)> {
+        if self.narrow.on {
+            return self.narrow_anchor().map(|a| (a, SplitDir::Horizontal));
+        }
+        self.split_anchor().map(|a| (a, dir))
+    }
+
     fn split_anchor(&self) -> Option<PaneId> {
         let scoped = match self.sidebar_window() {
             Some(win) => tmux::panes_in_window(&self.panes, win),
@@ -5366,7 +5407,15 @@ impl App {
             // correct — `Ctrl-R` is not this binding and must stay inert.
             KeyCode::Char('R') => self.act_restart(),
             KeyCode::Char('w') => {
-                self.act_toggle_width();
+                if self.narrow.on {
+                    self.act_tall_list();
+                } else {
+                    self.act_toggle_width();
+                }
+                Action::Redraw
+            }
+            KeyCode::Char('z') => {
+                self.act_zoom();
                 Action::Redraw
             }
             KeyCode::Char('?') => {
@@ -5948,6 +5997,7 @@ mod tests {
             open: BTreeMap::new(),
             width_opt: None,
             width_override: None,
+            narrow: Narrow::default(),
             sidebar_cmd: None,
             own_state_loaded: true,
             migrated: true,
@@ -6031,15 +6081,15 @@ mod tests {
     /// cleared. PROBE-FINDINGS RULE T1 is therefore structural here and not a
     /// matter of discipline: there is no code path from this test to the
     /// operator's default server, where their live work lives.
-    const LIVE_SOCKET: &str = "ccmux-evenfix";
-    const LIVE_SESSION: &str = "ccmux-even-test";
+    pub(super) const LIVE_SOCKET: &str = "ccmux-evenfix";
+    pub(super) const LIVE_SESSION: &str = "ccmux-even-test";
 
     /// A raw tmux call, for the two things the crate deliberately has no public
     /// helper for: creating a server-side window at a fixed 120x40 (ccmux
     /// itself always inherits the client's size) and tearing the session down.
     /// It is NOT a back door around R1-R3 — production code cannot reach it,
     /// `-L LIVE_SOCKET` is hard-coded, and the session name is a constant.
-    fn live_raw(args: &[&str]) -> String {
+    pub(super) fn live_raw(args: &[&str]) -> String {
         // `-f /dev/null`: the server this starts loads no operator config, so
         // nothing in it (a plugin, a hook, a border option) can reach into a
         // throwaway server or make an assertion pass by accident.
@@ -6088,7 +6138,7 @@ mod tests {
     }
 
     /// Build a fresh 120x40 session with a sidebar, and an `App` bound to it.
-    fn live_app() -> App {
+    pub(super) fn live_app() -> App {
         live_raw(&["kill-session", "-t", "=ccmux-even-test:"]);
         live_raw(&[
             "new-session",
@@ -6134,7 +6184,7 @@ mod tests {
     /// Row indices that actually carry a session. `App::rows` is
     /// Header | Spacer | Session, so `selected = 0` is a group header and every
     /// verb on it is a no-op — which is correct behaviour and useless here.
-    fn live_session_rows(a: &App) -> Vec<usize> {
+    pub(super) fn live_session_rows(a: &App) -> Vec<usize> {
         (0..a.rows.len()).filter(|i| a.is_session_row(*i)).collect()
     }
 
@@ -6684,7 +6734,7 @@ mod tests {
         app.select_first();
     }
 
-    fn pane(id: &str, window: u32, index: u32, left: u16, width: u16, active: bool) -> PaneInfo {
+    pub(super) fn pane(id: &str, window: u32, index: u32, left: u16, width: u16, active: bool) -> PaneInfo {
         PaneInfo {
             id: PaneId::parse(id).expect("pane id"),
             index,
@@ -6703,7 +6753,7 @@ mod tests {
             window_viewers: Some(1),
             window_zoomed: false,
             detached: false,
-            shell: false, jump_from: None, pi_session: None,
+            shell: false, jump_from: None, pi_session: None, window_layout: None, narrow_saved: None,
         }
     }
 

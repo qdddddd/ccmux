@@ -57,6 +57,7 @@ current width.
 |---|---|---|
 | `--session <NAME>` | `ccmux` | tmux session name, `[A-Za-z0-9_-]{1,64}` |
 | `--width <COLS>` | `28` | Sidebar width, clamped to `20..=120` |
+| `--narrow-below <COLS>` | `90` | Use the narrow layout in windows narrower than this; `0` never does |
 | `--light` / `--dark` | light | Palette. Not auto-detected |
 | `-L`, `--socket <NAME>` | tmux default | Use a separate tmux server |
 | `--interval <MS>` | `2500` | Poll interval, for `ccmux sidebar` only |
@@ -189,7 +190,8 @@ Stop and delete behavior depends on the selected provider.
 | `d` / `u` | Hide the row from the list / undo the last hide |
 | `/` | Filter by name, cwd or short id |
 | `r` | Refresh, and re-assert the layout |
-| `w` | Toggle full width: widen the sidebar to fit the longest name, again to restore |
+| `w` | Toggle full width: widen the sidebar to fit the longest name, again to restore. In a narrow window, toggle the tall list |
+| `z` | In a narrow window, zoom the staged pane; `prefix z` restores |
 | `R` | Restart ccmux and idle agents after an upgrade |
 | `?` | Help |
 | `q` | Quit the sidebar. Sessions and panes are untouched |
@@ -276,6 +278,45 @@ while the window is zoomed.
 `r` re-evens the panes and re-pins the sidebar, even through a zoom. In a
 window with mixed splits, it balances the widths within each side-by-side
 group and keeps stacked pane heights. The footer says when the layout changes.
+
+### Narrow windows
+
+When the window is narrower than `--narrow-below` columns (default 90) and at
+least 16 rows tall, such as a phone in portrait, ccmux stacks it instead:
+
+```
+┌────────────────────────────────────┐
+│ ccmux  5 sessions                ● │  ← the sidebar, full width
+│── Working (2) ─────────────────────│
+│▌ ● api/refactor                 3m │
+│  ◐ flaky test                   1m │
+│ ⏎ view  w list  z full      ? help │
+├─ ● api/refactor ───────────────────┤  ← the staged pane
+│ ✶ Refactoring… 3m                  │
+│ ╭────────────────────────────────╮ │
+│ │ >                              │ │
+│ ╰────────────────────────────────╯ │
+├─ ◐ flaky test ─────────────────────┤  ← collapsed to one row
+│   ? for shortcuts                  │
+└────────────────────────────────────┘
+```
+
+The sidebar runs across the top, one pane gets the remaining height, and every
+other pane shrinks to one row under its session's name. All panes keep the
+full width, so agent output never re-wraps when the staged pane changes.
+
+- Selecting a pane (a tap, `prefix o`) stages it. With `focus-events on` (see
+  Keys) that happens at once; otherwise on the next poll.
+- `Enter`, `v` and `s` open a session below the staged pane and stage it.
+  There is no picker.
+- `w` gives the list more rows, `z` zooms the staged pane, and `r` re-applies
+  the stack.
+- A one-row pane does not clear a session's unread mark.
+
+When the window widens again, ccmux restores the layout it had before, or an
+even row if panes were opened or closed in between. With tmux's default
+`window-size latest`, the window follows whichever client typed last, so
+typing on the desktop again brings the wide layout back.
 
 ## Tabs
 
