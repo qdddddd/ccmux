@@ -2339,8 +2339,8 @@ impl App {
     /// EVENS BEFORE IT PINS, the same order `v` and `x` use: the layout string
     /// carries the sidebar cell at exactly the width the pin then asserts, so
     /// the pin lands on a window already the right shape instead of fighting
-    /// it. A window whose panes form a tree is left alone by the even pass
-    /// (§1.4) and still gets its width back.
+    /// it. With mixed splits, each side-by-side group is balanced while the
+    /// stacked panes retain their heights.
     ///
     /// Re-enumerates first. Every other caller of these two runs inside a tick
     /// or straight after a split, where the snapshot is fresh; this one runs
@@ -4271,6 +4271,16 @@ impl App {
         self.adopt_own_state();
         self.migrate_legacy();
         self.relink_maps();
+        for pane in &self.panes {
+            if pane.pi_session.is_none() {
+                continue;
+            }
+            if Some(&pane.window_id) == self.own_window.as_ref() {
+                self.map_dirty |= self.map.relink_pi(pane);
+            } else if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.window == pane.window_id) {
+                tab.map.relink_pi(pane);
+            }
+        }
         // MY window's map only — the thing I write. Entries for panes in other
         // tabs are read from their own windows' copies, never reconciled here.
         if self.map.reconcile(&self.panes) {
@@ -4858,10 +4868,9 @@ impl App {
     /// them: this is cosmetic geometry, and a window that refuses to be laid
     /// out is still a working window.
     ///
-    /// CALLED ONLY FROM `act_open` AND `act_close_pane`, never from `tick`.
-    /// The mouse is on, so the operator can drag a pane border at any time;
-    /// evening on a timer would undo that every 2.5 seconds. Evening on the
-    /// two verbs that made the layout uneven in the first place cannot.
+    /// Runs after pane opens and closes and when `r` is pressed. The explicit
+    /// refresh also balances mixed splits. The mouse is on, so the operator
+    /// can drag a pane border at any time and keep that layout between keypresses.
     ///
     /// The width handed to `even_layout` is `pinned_width()` — the very number
     /// `pin_sidebar` re-asserts — so the layout this writes is a fixed point of
@@ -4878,8 +4887,7 @@ impl App {
         // window before this runs, so `v`/`s` still even; a kill does not, so
         // closing one pane no longer un-zooms another. See `tmux::window_zoomed`.
         //
-        // `Force::Yes` is `=` and only `=`: the gate exists to stop writes the
-        // operator did not ask for, and a keypress is not one of those.
+        // An explicit `r` can also rebalance a zoomed window.
         if force == Force::No && tmux::window_zoomed(&self.panes, sb) {
             return;
         }
@@ -4890,10 +4898,16 @@ impl App {
         // `pane_top` are per-window coordinates, and an unfiltered slice would
         // describe a geometry no window actually has.
         let scoped = tmux::panes_in_window(&self.panes, win);
-        let Some(layout) = tmux::even_layout(&scoped, sb, cols, want) else {
-            return;
-        };
-        let _ = tmux::apply_layout(&self.tmux_session, sb, &layout);
+        let layout = tmux::even_layout(&scoped, sb, cols, want).or_else(|| {
+            if force == Force::Yes && scoped.len() > 2 {
+                tmux::even_mixed_layout(&self.tmux_session, &scoped, sb, cols)
+            } else {
+                None
+            }
+        });
+        if let Some(layout) = layout {
+            let _ = tmux::apply_layout(&self.tmux_session, sb, &layout);
+        }
     }
 
     /// §1.3's width pin — re-asserted only when the sidebar is not already at
@@ -6379,6 +6393,20 @@ mod tests {
         assert_eq!(after_zoom[0], 34);
         assert_spread_is_at_most_one("after `r` on a zoom", &after_zoom[1..]);
 
+        // Resize a column holding a stack, then use the public refresh binding.
+        live_raw(&["split-window", "-d", "-v", "-t", victim.as_str(), "sleep 20"]);
+        live_raw(&["resize-pane", "-t", victim.as_str(), "-x", "12"]);
+        a.refresh_panes();
+        let before: Vec<_> = a.panes.iter().map(|p| (p.id.clone(), p.top, p.height)).collect();
+        assert_eq!(tmux::content_shape(&a.panes, &sb), tmux::ContentShape::Ragged);
+        assert!(live_widths(&mut a)[1..].contains(&12));
+        a.on_key(press('r'));
+        let widths = live_widths(&mut a);
+        assert_eq!(widths[0], 34);
+        assert_spread_is_at_most_one("after `r` with a stack", &widths[1..]);
+        let after: Vec<_> = a.panes.iter().map(|p| (p.id.clone(), p.top, p.height)).collect();
+        assert_eq!(before, after, "pane order and stacked heights are preserved");
+
         live_raw(&["kill-session", "-t", "=ccmux-even-test:"]);
     }
 
@@ -6675,7 +6703,7 @@ mod tests {
             window_viewers: Some(1),
             window_zoomed: false,
             detached: false,
-            shell: false, jump_from: None,
+            shell: false, jump_from: None, pi_session: None,
         }
     }
 

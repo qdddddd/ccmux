@@ -95,6 +95,7 @@ pub const LATCH_SHELL: &str = "shell";
 /// also takes a value it sees through `PANE_FMT`: the new tab's sidebar gets
 /// no focus-in, and a focus-in can be lost (`focus-events off`).
 pub const OPT_PANE_JUMP_FROM: &str = "@ccmux_jump_from";
+pub const OPT_PANE_PI_SESSION: &str = "@ccmux_pi_session";
 
 /// The empty `@ccmux_map` value. Still written once at session creation, and
 /// re-written by the legacy migration, purely so `main.rs`'s "this session is
@@ -202,7 +203,8 @@ const PANE_FMT: &str = concat!(
     "#{window_active_clients}\t",
     "#{window_zoomed_flag}\t",
     "#{@ccmux_detached}\t",
-    "#{@ccmux_jump_from}",
+    "#{@ccmux_jump_from}\t",
+    "#{@ccmux_pi_session}",
 );
 
 const PANE_FIELDS: usize = 14;
@@ -424,6 +426,8 @@ pub struct PaneInfo {
     /// a pane id. Read here so a sidebar notices a value left for it without
     /// spending a tmux call per tick; `take_jump_from` still does the unset.
     pub jump_from: Option<PaneId>,
+    /// Session file reported by the Pi extension running in this pane.
+    pub pi_session: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -921,6 +925,9 @@ fn parse_pane_line(line: &str) -> Result<PaneInfo, TmuxError> {
     // Lenient: absent on a listing from before the field existed, and empty on
     // every pane nobody pointed anywhere.
     let jump_from = parts.get(14).and_then(|v| PaneId::parse(v.trim()));
+    let pi_session = parts.get(15)
+        .filter(|path| crate::pi::valid_session_path(path))
+        .map(|path| (*path).to_owned());
 
     Ok(PaneInfo {
         id,
@@ -939,6 +946,7 @@ fn parse_pane_line(line: &str) -> Result<PaneInfo, TmuxError> {
         detached,
         shell,
         jump_from,
+        pi_session,
     })
 }
 
@@ -1219,13 +1227,8 @@ pub fn layout_checksum(layout: &str) -> u16 {
 }
 
 /// The geometry the non-sidebar panes of ONE window form.
-///
-/// Only two shapes divide cleanly along a single axis: a row (side by side)
-/// and a column (stacked). A mix of `v` and `s` builds a TREE, where "even
-/// along the axis" has no single meaning, and both plausible readings —
-/// `select-layout tiled`, or evening the top-level groups — move panes the
-/// operator deliberately placed. `Ragged` is therefore a no-op, not a
-/// best-effort.
+/// Automatic balancing after a split or close only handles a single row or
+/// column. The explicit refresh can also balance widths in mixed layouts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ContentShape {
     /// Side by side, each full height. `v` geometry: even the WIDTHS.
@@ -1462,6 +1465,164 @@ pub fn even_layout(
         _ => format!("{win_w}x{win_h},0,0{{{sb_cell},{inner_w}x{win_h},{x0},0[{cells}]}}"),
     };
     Some(format!("{:04x},{body}", layout_checksum(&body)))
+}
+
+/// Rebalance a mixed layout without moving panes between split groups. Read
+/// `window_layout` so the tree and its original cells are available during zoom.
+pub fn even_mixed_layout(
+    session: &str, panes: &[PaneInfo], sidebar: &PaneId, sidebar_cols: u16,
+) -> Option<String> {
+    assert_in_session(sidebar, session).ok()?;
+    let layout = tmux(&["display-message", "-p", "-t", sidebar.as_str(), "#{window_layout}"]).ok()?;
+    rebalance_layout(layout.trim(), panes, sidebar, sidebar_cols)
+}
+
+struct LayoutCell {
+    width: u16,
+    height: u16,
+    kind: LayoutCellKind,
+}
+
+enum LayoutCellKind {
+    Pane(u64),
+    Row(Vec<LayoutCell>),
+    Column(Vec<LayoutCell>),
+}
+
+impl LayoutCell {
+    fn parse(input: &mut &str, depth: usize) -> Option<Self> {
+        if depth == 0 {
+            return None;
+        }
+        fn number(input: &mut &str) -> Option<u64> {
+            let end = input.bytes().take_while(u8::is_ascii_digit).count();
+            let (digits, rest) = input.split_at(end);
+            *input = rest;
+            digits.parse().ok()
+        }
+        let width = u16::try_from(number(input)?).ok()?;
+        *input = input.strip_prefix('x')?;
+        let height = u16::try_from(number(input)?).ok()?;
+        for _ in 0..2 {
+            *input = input.strip_prefix(',')?;
+            number(input)?; // offsets are recomputed from the split tree
+        }
+        let kind = if let Some(rest) = input.strip_prefix(',') {
+            *input = rest;
+            LayoutCellKind::Pane(number(input)?)
+        } else {
+            let (open, close) = match input.as_bytes().first()? {
+                b'{' => ('{', '}'),
+                b'[' => ('[', ']'),
+                _ => return None,
+            };
+            *input = input.strip_prefix(open)?;
+            let mut children = vec![Self::parse(input, depth - 1)?];
+            while let Some(rest) = input.strip_prefix(',') {
+                *input = rest;
+                children.push(Self::parse(input, depth - 1)?);
+            }
+            *input = input.strip_prefix(close)?;
+            if open == '{' {
+                LayoutCellKind::Row(children)
+            } else {
+                LayoutCellKind::Column(children)
+            }
+        };
+        Some(Self { width, height, kind })
+    }
+
+    fn write_even_widths(
+        &self,
+        output: &mut String,
+        ids: &mut impl Iterator<Item = u64>,
+        width: u16,
+        x: u16,
+        y: u16,
+    ) -> Option<()> {
+        use std::fmt::Write;
+        if width == 0 || self.height == 0 {
+            return None;
+        }
+        write!(output, "{width}x{},{x},{y}", self.height).ok()?;
+        match &self.kind {
+            LayoutCellKind::Pane(id) => {
+                if ids.next()? != *id {
+                    return None;
+                }
+                write!(output, ",{id}").ok()?;
+            }
+            LayoutCellKind::Row(children) => {
+                let mut x = x;
+                output.push('{');
+                let shares = layout_shares(width, children.len())?;
+                for (i, (child, share)) in children.iter().zip(shares).enumerate() {
+                    if i > 0 {
+                        output.push(',');
+                    }
+                    child.write_even_widths(output, ids, share, x, y)?;
+                    x = x.checked_add(share)?.checked_add(1)?;
+                }
+                output.push('}');
+            }
+            LayoutCellKind::Column(children) => {
+                let mut y = y;
+                output.push('[');
+                for (i, child) in children.iter().enumerate() {
+                    if i > 0 {
+                        output.push(',');
+                    }
+                    child.write_even_widths(output, ids, width, x, y)?;
+                    y = y.checked_add(child.height)?.checked_add(1)?;
+                }
+                output.push(']');
+            }
+        }
+        Some(())
+    }
+}
+
+fn layout_shares(width: u16, count: usize) -> Option<Vec<u16>> {
+    let separators = u16::try_from(count.checked_sub(1)?).ok()?;
+    even_shares(width.checked_sub(separators)?, count)
+}
+
+fn rebalance_layout(
+    layout: &str, panes: &[PaneInfo], sidebar: &PaneId, sidebar_cols: u16,
+) -> Option<String> {
+    let (checksum, mut body) = layout.split_once(',')?;
+    if u16::from_str_radix(checksum, 16).ok()? != layout_checksum(body) {
+        return None;
+    }
+    let root = LayoutCell::parse(&mut body, 64)?;
+    if !body.is_empty() {
+        return None;
+    }
+    let LayoutCellKind::Row(children) = root.kind else {
+        return None;
+    };
+    let (sb, content) = children.split_first()?;
+    if !matches!(sb.kind, LayoutCellKind::Pane(id) if id == sidebar.num()) {
+        return None;
+    }
+
+    let mut panes: Vec<_> = panes.iter().collect();
+    panes.sort_by_key(|p| p.index);
+    let mut ids = panes.into_iter().map(|pane| pane.id.num());
+    let mut out = format!("{}x{},0,0{{", root.width, root.height);
+    sb.write_even_widths(&mut out, &mut ids, sidebar_cols, 0, 0)?;
+    let mut x = sidebar_cols.checked_add(1)?;
+    let shares = layout_shares(root.width.checked_sub(x)?, content.len())?;
+    for (child, share) in content.iter().zip(shares) {
+        out.push(',');
+        child.write_even_widths(&mut out, &mut ids, share, x, 0)?;
+        x = x.checked_add(share)?.checked_add(1)?;
+    }
+    out.push('}');
+    if ids.next().is_some() {
+        return None;
+    }
+    Some(format!("{:04x},{out}", layout_checksum(&out)))
 }
 
 /// `tmux select-layout -t <pane> <checksum,layout>`. R2-gated.
@@ -2084,6 +2245,22 @@ impl PaneMap {
         changed
     }
 
+    /// Update only panes that already have a Pi launch record. The reported
+    /// path identifies the session even before Pi writes its first message.
+    pub fn relink_pi(&mut self, pane: &PaneInfo) -> bool {
+        let Some(path) = &pane.pi_session else { return false; };
+        let Some(entry) = self.get(&pane.id) else { return false; };
+        if entry.provider != Provider::Pi || entry.session_id == *path
+            || self.provider_conflict(Provider::Pi, path)
+        {
+            return false;
+        }
+        let entry = self.panes.get_mut(pane.id.as_str()).expect("pane exists");
+        entry.session_id.clone_from(path);
+        entry.short_id.clear();
+        true
+    }
+
     /// Drop entries whose pane id is not in `live`. Entries whose *Claude
     /// session* has vanished are KEPT as long as the pane exists — the pane is
     /// still on screen showing its exit notice and must remain closable.
@@ -2624,7 +2801,7 @@ mod tests {
             window_viewers: Some(1),
             window_zoomed: false,
             detached: false,
-            shell: false, jump_from: None,
+            shell: false, jump_from: None, pi_session: None,
         }
     }
 
@@ -2698,7 +2875,7 @@ mod tests {
             window_viewers: Some(1),
             window_zoomed: false,
             detached: false,
-            shell: false, jump_from: None,
+            shell: false, jump_from: None, pi_session: None,
         }
     }
 
@@ -2865,6 +3042,27 @@ mod tests {
             Some(WANT)
         );
         assert_eq!(even_layout(&column_window(), &sb(), 34, None).as_deref(), Some(WANT));
+    }
+
+    #[test]
+    fn mixed_layout_balances_a_row_inside_a_stack() {
+        let mut panes = vec![
+            geo("%0", 1, 0, 0, 20, 40),
+            geo("%1", 2, 21, 0, 99, 10),
+            geo("%2", 3, 21, 11, 12, 29),
+            geo("%3", 4, 34, 11, 86, 29),
+        ];
+        let body = "120x40,0,0{20x40,0,0,0,99x40,21,0[99x10,21,0,1,99x29,21,11{12x29,21,11,2,86x29,34,11,3}]}";
+        let input = format!("{:04x},{body}", layout_checksum(body));
+        let output = rebalance_layout(&input, &panes, &sb(), 34).unwrap();
+        assert_eq!(
+            output.split_once(',').unwrap().1,
+            "120x40,0,0{34x40,0,0,0,85x40,35,0[85x10,35,0,1,85x29,35,11{42x29,35,11,2,42x29,78,11,3}]}"
+        );
+        assert_eq!(rebalance_layout(&output, &panes, &sb(), 34), Some(output.clone()));
+
+        panes[1].index = 5;
+        assert!(rebalance_layout(&input, &panes, &sb(), 34).is_none());
     }
 
     /// THE FIXED-POINT PROOF, in pure code: feed `even_layout` the geometry its

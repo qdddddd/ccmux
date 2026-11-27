@@ -1001,7 +1001,7 @@ mod tests {
             window_viewers: Some(1),
             window_zoomed: false,
             detached: false,
-            shell: false, jump_from: None,
+            shell: false, jump_from: None, pi_session: None,
         }
     }
 

@@ -152,13 +152,14 @@ Pi's `--session-dir`. `CCMUX_PI_BIN` selects the Pi executable. These variables
 must be available to the sidebar's tmux environment.
 
 Use `Enter`, `v`, `s` or `t` to resume a session in the Pi TUI. `/quit` in Pi
-parks the pane. Enter resumes the original launch target, `s` opens a shell,
-and `q` closes the pane. `x` closes the pane and ends its local Pi process.
+parks the pane. Enter resumes its current session, `s` opens a shell, and `q`
+closes the pane. `x` closes the pane and ends its local Pi process.
 On a Pi row or the Pi group heading, press `n` to choose a working directory
 and open a new Pi session in a side-by-side split. The directory field supports
 `~`, `Tab` completion, and creating a missing directory with a second `Enter`.
-After `/new` or `/resume` inside Pi, the pane mapping still refers to the
-original launch target.
+When Pi switches sessions in a ccmux pane, the row for the new session links
+to that same pane as soon as Pi saves it, including unnamed sessions. Reopen
+Pi panes launched before installing a build with session tracking.
 `d/u` hide and restore rows, `r` refreshes, and `R` skips Pi panes.
 
 Exit any running Pi client for the session before deleting its file. On a Pi
@@ -272,8 +273,9 @@ are never re-evened on a timer, so a border you drag stays put.
 A zoomed pane (`prefix z`) stays zoomed. The automatic resizing above pauses
 while the window is zoomed.
 
-`r` puts the layout back by hand: it re-evens the panes and re-pins the sidebar,
-even through a zoom. The footer says when it changed something.
+`r` re-evens the panes and re-pins the sidebar, even through a zoom. In a
+window with mixed splits, it balances the widths within each side-by-side
+group and keeps stacked pane heights. The footer says when the layout changes.
 
 ## Tabs
 

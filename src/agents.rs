@@ -25,7 +25,6 @@
 //! only shell string produced is `attach_pane_cmd`, which is handed to tmux
 //! (RULE Q2) and quotes every interpolation through `tmux::sh_quote`.
 
-use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::collections::BTreeSet;
@@ -702,12 +701,7 @@ fn attach_cmd(
         }
         Provider::Pi => {
             if !crate::pi::valid_session_path(native_id) { return Err(AgentsError::NotAttachable); }
-            let path = sh_quote(native_id);
-            let invocation = format!("{} --session {path}", sh_quote(&pi_bin()));
-            let guarded = format!(
-                "if [ -f {path} ]; then {invocation}; else printf '%s\\n' 'Pi session file is missing' >&2; false; fi"
-            );
-            Ok(session_pane_cmd(&guarded, &invocation, "Pi", crate::tmux::socket().as_deref()))
+            Ok(pi_pane_cmd(native_id, None))
         }
     }
 }
@@ -718,12 +712,37 @@ fn pi_bin() -> String {
 }
 
 pub fn new_pi_pane_cmd(cwd: &str, path: &str) -> String {
-    let dir = Path::new(path).parent().expect("absolute Pi session path");
+    pi_pane_cmd(path, Some(cwd))
+}
+
+fn pi_pane_cmd(path: &str, new_cwd: Option<&str>) -> String {
+    let socket = crate::tmux::socket();
+    let tmux = tmux_shell(socket.as_deref());
+    let initial = sh_quote(path);
+    let (prepare_new, new_session) = match new_cwd {
+        Some(cwd) => (
+            format!("if [ \"$session\" = {initial} ]; then set -- --session-dir \"${{session%/*}}/\"; fi; "),
+            format!("[ \"$session\" = {initial} ] && cd {}", sh_quote(cwd)),
+        ),
+        None => (String::new(), "false".into()),
+    };
+    let extension = sh_quote(include_str!("pi_session_link.mjs"));
+    let bin = sh_quote(&pi_bin());
     let invocation = format!(
-        "cd {} && {} --session-dir {} --session {}",
-        sh_quote(cwd), sh_quote(&pi_bin()), sh_quote(&dir.to_string_lossy()), sh_quote(path),
+        "{{ session=$({tmux} show-options -pqv -t \"$TMUX_PANE\" {opt} 2>/dev/null); \
+         case \"$session\" in /*.jsonl) ;; *) session={initial};; esac; \
+         set --; {prepare_new}\
+         if [ -f \"$session\" ] || {{ {new_session}; }}; then (\
+           extension_dir=$(mktemp -d \"${{TMPDIR:-/tmp}}/ccmux-pi.XXXXXXXX\") || exit; \
+           extension_file=$extension_dir/session-link.mjs; \
+           trap 'rm -f -- \"$extension_file\"; rmdir -- \"$extension_dir\"' EXIT; \
+           trap 'exit 1' HUP TERM; \
+           printf '%s' {extension} > \"$extension_file\" && \
+             {bin} \"$@\" --session \"$session\" --extension \"$extension_file\"); \
+         else printf '%s\\n' 'Pi session file is missing' >&2; false; fi; }}",
+        opt = crate::tmux::OPT_PANE_PI_SESSION,
     );
-    session_pane_cmd(&invocation, &invocation, "Pi", crate::tmux::socket().as_deref())
+    session_pane_cmd(&invocation, "current Pi session", "Pi", socket.as_deref())
 }
 
 /// Shell command for a pane that attaches a background session.
@@ -896,12 +915,16 @@ fn codex_attach_cmd(id: &str, config: &CodexConfig, socket: Option<&str>) -> Res
     Ok(session_pane_cmd(&invocation, &invocation, "Codex", socket))
 }
 
-fn session_pane_cmd(invocation: &str, resume: &str, label: &str, socket: Option<&str>) -> String {
-    let shown = sh_quote(resume);
-    let tmux = match socket {
+fn tmux_shell(socket: Option<&str>) -> String {
+    match socket {
         Some(socket) => format!("tmux -L {}", sh_quote(socket)),
         None => "tmux".into(),
-    };
+    }
+}
+
+fn session_pane_cmd(invocation: &str, resume: &str, label: &str, socket: Option<&str>) -> String {
+    let shown = sh_quote(resume);
+    let tmux = tmux_shell(socket);
     format!(
         "while :; do \
          case \"${{TMUX_PANE:-}}\" in %*) case \"${{TMUX_PANE#%}}\" in ''|*[!0-9]*) exit 2;; esac;; *) exit 2;; esac; \

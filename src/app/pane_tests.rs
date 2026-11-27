@@ -28,7 +28,7 @@ fn wid(id: u32) -> WindowId { WindowId::parse(&format!("@{id}")).unwrap() }
 fn key(a: &mut App, code: KeyCode) -> Action { a.on_key(KeyEvent::new(code, KeyModifiers::NONE)) }
 fn press(a: &mut App, code: char) -> Action { key(a, KeyCode::Char(code)) }
 
-struct Pane { id: String, window: u32, index: u32, latch: String, pick: String, jump: String }
+struct Pane { id: String, window: u32, index: u32, latch: String, pick: String, jump: String, pi_session: String }
 
 struct Server {
     session: String,
@@ -51,7 +51,7 @@ impl Server {
     fn new(session: &str) -> Self {
         Self {
             session: session.into(),
-            panes: vec![Pane { id: "%1".into(), window: 1, index: 1, latch: String::new(), pick: String::new(), jump: String::new() }],
+            panes: vec![Pane { id: "%1".into(), window: 1, index: 1, latch: String::new(), pick: String::new(), jump: String::new(), pi_session: String::new() }],
             tabs: BTreeMap::from([(1, TabInfo { window: wid(1), index: 1, sidebar: Some(pid("%1")),
                 map: PaneMap::new(), hidden: HiddenLog::new(), unread: Default::default() })]), wopts: BTreeMap::new(), calls: vec![], next: 10, zoomed: false,
         }
@@ -61,7 +61,7 @@ impl Server {
         let id = format!("%{}", self.next);
         self.next += 1;
         let index = self.panes.iter().filter(|p| p.window == window).count() as u32 + 1;
-        self.panes.push(Pane { id: id.clone(), window, index, latch: String::new(), pick: String::new(), jump: String::new() });
+        self.panes.push(Pane { id: id.clone(), window, index, latch: String::new(), pick: String::new(), jump: String::new(), pi_session: String::new() });
         id
     }
 
@@ -124,9 +124,9 @@ impl Server {
             "list-panes" => {
                 assert_eq!(target(), format!("={}:", self.session));
                 Ok(self.panes.iter().map(|p| format!(
-                    "{}\t{}\t{}\t0\t{}\t40\t0\t{}\t@{}\t1\t1\t1\t{}\t{}\t{}",
+                    "{}\t{}\t{}\t0\t{}\t40\t0\t{}\t@{}\t1\t1\t1\t{}\t{}\t{}\t{}",
                     p.id, p.index, if p.index == 1 { 0 } else { 35 }, if p.index == 1 { 34 } else { 60 },
-                    p.window, p.window, u8::from(self.zoomed), p.latch, p.jump)).collect::<Vec<_>>().join("\n"))
+                    p.window, p.window, u8::from(self.zoomed), p.latch, p.jump, p.pi_session)).collect::<Vec<_>>().join("\n"))
             }
             "list-windows" => {
                 assert_eq!(target(), format!("={}:", self.session));
@@ -257,8 +257,8 @@ fn n_in_pi_section_opens_and_maps_a_fresh_pane_in_the_chosen_directory() {
             let split = server.calls("split-window");
             assert_eq!(split.len(), 1);
             let command = split[0].last().unwrap();
-            assert!(command.contains(&format!("cd {} &&", tmux::sh_quote(cwd))));
-            assert!(command.contains(&format!("--session {}", tmux::sh_quote(&entry.session_id))));
+            assert!(command.contains(&format!("cd {}", tmux::sh_quote(cwd))));
+            assert!(command.contains(&format!("session={}", tmux::sh_quote(&entry.session_id))));
             assert_eq!(server.calls("select-pane")[0].last().unwrap(), "%10");
         });
     }
@@ -276,6 +276,40 @@ fn map_pane(a: &mut App, server: &Rc<RefCell<Server>>, window: u32, row: &Sessio
     a.refresh_panes();
     server.borrow_mut().calls.clear();
     pane
+}
+
+#[test]
+fn unnamed_pi_session_switch_relinks_only_the_reporting_pane() {
+    with_sidebar(|a, server| {
+        let mut old = row();
+        old.provider = Provider::Pi;
+        old.codex = None;
+        old.session_id = "/fixture/original.jsonl".into();
+        old.name = "First prompt in the old session".into();
+        let mut new = old.clone();
+        new.session_id = "/fixture/new session.jsonl".into();
+        new.name = "First prompt in the new session".into();
+        a.sessions = vec![old.clone()];
+        a.rebuild_rows();
+        let local = map_pane(a, server, 1, &old, "");
+        let remote = map_pane(a, server, 2, &old, "");
+        for p in &mut server.borrow_mut().panes {
+            if p.id == local { p.pi_session.clone_from(&new.session_id); }
+        }
+        a.refresh_panes();
+        assert!(a.is_open(Provider::Pi, &new.session_id));
+        assert_eq!(a.pane_of(Provider::Pi, &old.session_id), Some(pid(&remote)));
+        assert!(a.map_dirty);
+        a.save_map_now();
+        assert_eq!(server.borrow().tabs[&1].map.get(&pid(&local)).unwrap().session_id, new.session_id);
+
+        a.sessions = vec![new.clone()];
+        a.rebuild_rows();
+        key(a, KeyCode::Enter);
+        let server = server.borrow();
+        assert!(server.calls("split-window").is_empty());
+        assert_eq!(server.calls("select-pane").last().unwrap().last().unwrap(), &local);
+    });
 }
 
 #[test]
