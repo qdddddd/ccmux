@@ -76,6 +76,8 @@ impl std::fmt::Display for AgentsError {
                 write!(f, "claude not configured — open unavailable"),
             AgentsError::NotConfigured(Provider::Pi) =>
                 write!(f, "pi not configured — open unavailable"),
+            AgentsError::NotConfigured(Provider::Agy) =>
+                write!(f, "agy not configured — open unavailable"),
         }
     }
 }
@@ -671,18 +673,19 @@ fn is_short_id(tok: &str) -> bool {
 // ── Pane command templates (shell strings; see §7) ──────────────────────────
 
 /// Dispatch a pane command from the row's provider and native address.
-/// This is pure string construction; credentials are read only inside the pane.
+/// This builds a string and runs nothing; credentials are read only inside
+/// the pane. The agy arm reads agy's settings file (`status_line_free`).
 pub fn attach_pane_cmd(session: &Session, codex: Option<&CodexConfig>) -> Result<String, AgentsError> {
-    attach_cmd(session.provider, &session.session_id, session.id.as_deref().unwrap_or(""), codex)
+    attach_cmd(session.provider, &session.session_id, session.id.as_deref().unwrap_or(""), &session.cwd, codex)
 }
 
 /// Restart/restore uses the persisted launch record, never a display id guess.
 pub fn attach_entry_cmd(entry: &PaneEntry, codex: Option<&CodexConfig>) -> Result<String, AgentsError> {
-    attach_cmd(entry.provider, &entry.session_id, &entry.short_id, codex)
+    attach_cmd(entry.provider, &entry.session_id, &entry.short_id, "", codex)
 }
 
 fn attach_cmd(
-    provider: Provider, native_id: &str, short_id: &str, codex: Option<&CodexConfig>,
+    provider: Provider, native_id: &str, short_id: &str, cwd: &str, codex: Option<&CodexConfig>,
 ) -> Result<String, AgentsError> {
     match provider {
         Provider::Claude => {
@@ -703,7 +706,59 @@ fn attach_cmd(
             if !crate::pi::valid_session_path(native_id) { return Err(AgentsError::NotAttachable); }
             Ok(pi_pane_cmd(native_id, None))
         }
+        Provider::Agy => {
+            if !crate::agy::valid_conversation_id(native_id) { return Err(AgentsError::NotAttachable); }
+            Ok(agy_pane_cmd(native_id, cwd, false))
+        }
     }
+}
+
+/// A fresh `agy` in `cwd`. `placeholder` stands in for the conversation agy
+/// has not created yet, until the pane reports the real one.
+pub fn new_agy_pane_cmd(cwd: &str, placeholder: &str) -> String {
+    agy_pane_cmd(placeholder, cwd, true)
+}
+
+/// agy has no attachable server: the pane runs the TUI, which IS the
+/// conversation. A status-line command reports the open conversation to
+/// `@ccmux_agy_conversation`, so the pane map follows `/new` and `/resume`,
+/// and every resume from the park prompt reopens the conversation last
+/// reported. `fresh` panes start a new conversation until one is reported.
+fn agy_pane_cmd(initial: &str, cwd: &str, fresh: bool) -> String {
+    let socket = crate::tmux::socket();
+    let tmux = tmux_shell(socket.as_deref());
+    let opt = crate::tmux::OPT_PANE_AGY_CONVERSATION;
+    let id_glob = "????????-????-????-????-????????????";
+    let initial_q = sh_quote(initial);
+    let resume = if fresh {
+        format!("if [ \"$conv\" != {initial_q} ]; then set -- --conversation \"$conv\"; fi; ")
+    } else {
+        "set -- --conversation \"$conv\"; ".into()
+    };
+    let cd = if cwd.is_empty() { String::new() } else { format!("cd {} && ", sh_quote(cwd)) };
+    // Prints nothing, so agy keeps its own status line (`stack_with_default`).
+    // The pane guard matters here: agy, not the park loop, runs this, and a
+    // `-t ""` would relink whichever pane tmux calls current.
+    let settings = if crate::agy::status_line_free() {
+        let link = format!(
+            "id=$(sed -n 's/.*\"conversation_id\"[[:space:]]*:[[:space:]]*\"\\([0-9a-f-]\\{{36\\}}\\)\".*/\\1/p'); \
+             case \"${{TMUX_PANE:-}}:$id\" in %[0-9]*:{id_glob}) \
+             {tmux} set-option -p -t \"$TMUX_PANE\" {opt} \"$id\" >/dev/null 2>&1;; esac; true"
+        );
+        let json = serde_json::json!({
+            "statusLine": { "type": "command", "command": link, "stack_with_default": true },
+        });
+        format!(" --settings {}", sh_quote(&json.to_string()))
+    } else {
+        String::new()
+    };
+    let invocation = format!(
+        "{{ conv=$({tmux} show-options -pqv -t \"$TMUX_PANE\" {opt} 2>/dev/null); \
+         case \"$conv\" in {id_glob}) ;; *) conv={initial_q};; esac; \
+         set --; {resume}{cd}{bin} \"$@\"{settings}; }}",
+        bin = sh_quote(&crate::agy::agy_bin()),
+    );
+    session_pane_cmd(&invocation, "current agy conversation", "agy", socket.as_deref())
 }
 
 fn pi_bin() -> String {

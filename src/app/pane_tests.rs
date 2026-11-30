@@ -28,7 +28,7 @@ fn wid(id: u32) -> WindowId { WindowId::parse(&format!("@{id}")).unwrap() }
 fn key(a: &mut App, code: KeyCode) -> Action { a.on_key(KeyEvent::new(code, KeyModifiers::NONE)) }
 fn press(a: &mut App, code: char) -> Action { key(a, KeyCode::Char(code)) }
 
-struct Pane { id: String, window: u32, index: u32, latch: String, pick: String, jump: String, pi_session: String }
+struct Pane { id: String, window: u32, index: u32, latch: String, pick: String, jump: String, pi_session: String, agy: String }
 
 struct Server {
     session: String,
@@ -51,7 +51,7 @@ impl Server {
     fn new(session: &str) -> Self {
         Self {
             session: session.into(),
-            panes: vec![Pane { id: "%1".into(), window: 1, index: 1, latch: String::new(), pick: String::new(), jump: String::new(), pi_session: String::new() }],
+            panes: vec![Pane { id: "%1".into(), window: 1, index: 1, latch: String::new(), pick: String::new(), jump: String::new(), pi_session: String::new(), agy: String::new() }],
             tabs: BTreeMap::from([(1, TabInfo { window: wid(1), index: 1, sidebar: Some(pid("%1")),
                 map: PaneMap::new(), hidden: HiddenLog::new(), unread: Default::default() })]), wopts: BTreeMap::new(), calls: vec![], next: 10, zoomed: false,
         }
@@ -61,7 +61,7 @@ impl Server {
         let id = format!("%{}", self.next);
         self.next += 1;
         let index = self.panes.iter().filter(|p| p.window == window).count() as u32 + 1;
-        self.panes.push(Pane { id: id.clone(), window, index, latch: String::new(), pick: String::new(), jump: String::new(), pi_session: String::new() });
+        self.panes.push(Pane { id: id.clone(), window, index, latch: String::new(), pick: String::new(), jump: String::new(), pi_session: String::new(), agy: String::new() });
         id
     }
 
@@ -124,9 +124,9 @@ impl Server {
             "list-panes" => {
                 assert_eq!(target(), format!("={}:", self.session));
                 Ok(self.panes.iter().map(|p| format!(
-                    "{}\t{}\t{}\t0\t{}\t40\t0\t{}\t@{}\t1\t1\t1\t{}\t{}\t{}\t{}",
+                    "{}\t{}\t{}\t0\t{}\t40\t0\t{}\t@{}\t1\t1\t1\t{}\t{}\t{}\t{}\t\t\t{}",
                     p.id, p.index, if p.index == 1 { 0 } else { 35 }, if p.index == 1 { 34 } else { 60 },
-                    p.window, p.window, u8::from(self.zoomed), p.latch, p.jump, p.pi_session)).collect::<Vec<_>>().join("\n"))
+                    p.window, p.window, u8::from(self.zoomed), p.latch, p.jump, p.pi_session, p.agy)).collect::<Vec<_>>().join("\n"))
             }
             "list-windows" => {
                 assert_eq!(target(), format!("={}:", self.session));
@@ -262,6 +262,52 @@ fn n_in_pi_section_opens_and_maps_a_fresh_pane_in_the_chosen_directory() {
             assert_eq!(server.calls("select-pane")[0].last().unwrap(), "%10");
         });
     }
+}
+
+#[test]
+fn n_in_agy_section_maps_a_placeholder_until_the_pane_reports_its_conversation() {
+    with_sidebar(|a, server| {
+        let mut agy = row();
+        agy.provider = Provider::Agy;
+        agy.codex = None;
+        agy.session_id = "a1a1a1a1-0000-4000-8000-000000000001".into();
+        a.agy.catalog = Some(crate::agy::Catalog::new("/fixture/agy".into()));
+        a.sessions = vec![agy.clone()];
+        a.rebuild_rows();
+
+        press(a, 'n');
+        let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
+        let cwd = cwd.to_str().unwrap();
+        let prompt = a.prompt.as_mut().unwrap();
+        assert_eq!((prompt.kind, prompt.focus), (PromptKind::NewAgy, 0));
+        prompt.fields[0] = cwd.into();
+        key(a, KeyCode::Enter);
+
+        assert_eq!(a.mode, Mode::Normal);
+        let placeholder = {
+            let server = server.borrow();
+            let entry = server.tabs[&1].map.get(&pid("%10")).unwrap().clone();
+            assert_eq!(entry.provider, Provider::Agy);
+            assert!(crate::agy::valid_conversation_id(&entry.session_id));
+            assert_ne!(entry.session_id, agy.session_id);
+            let split = server.calls("split-window");
+            let command = split[0].last().unwrap();
+            assert!(command.contains(&format!("cd {}", tmux::sh_quote(cwd))));
+            // Until a report arrives, the pane starts a new conversation.
+            let fresh = format!("if [ \"$conv\" != {} ]", tmux::sh_quote(&entry.session_id));
+            assert!(command.contains(&fresh));
+            entry.session_id
+        };
+
+        let reported = "c3c3c3c3-0000-4000-8000-000000000003";
+        server.borrow_mut().panes.iter_mut().find(|p| p.id == "%10").unwrap().agy = reported.into();
+        a.refresh_panes();
+        assert!(a.is_open(Provider::Agy, reported));
+        assert!(!a.is_open(Provider::Agy, &placeholder));
+        assert!(a.map_dirty);
+        a.save_map_now();
+        assert_eq!(server.borrow().tabs[&1].map.get(&pid("%10")).unwrap().session_id, reported);
+    });
 }
 
 fn map_pane(a: &mut App, server: &Rc<RefCell<Server>>, window: u32, row: &Session, latch: &str) -> String {
@@ -798,6 +844,35 @@ fn x_closes_live_parked_and_shell_codex_panes_without_touching_the_thread() {
             assert!(agents::test_spawn::calls().is_empty());
         });
     }
+}
+
+/// Closing an agy pane ends its process and the turn with it; agy then
+/// records the conversation idle, which is no finished turn to mark. A parked
+/// or shell pane runs no agy, so the turn belongs to another process and its
+/// end is still marked.
+#[test]
+fn x_on_a_running_agy_turn_leaves_no_unread_mark() {
+    for latch in ["", "1", "shell"] { with_sidebar(|a, server| {
+        let mut agy = row();
+        agy.provider = Provider::Agy;
+        agy.codex = None;
+        agy.session_id = "a1a1a1a1-0000-4000-8000-000000000001".into();
+        agy.status = Status::Busy;
+        let id = agy.session_id.clone();
+        a.now_ms = 1_000;
+        a.sessions = vec![agy.clone()];
+        a.observe_turns(Provider::Agy, std::slice::from_ref(&agy));
+        a.rebuild_rows();
+        map_pane(a, server, 1, &agy, latch);
+        press(a, 'x');
+        assert_eq!(server.borrow().calls("kill-pane").len(), 1);
+        a.now_ms = 2_000;
+        a.observe_turns(Provider::Agy, std::slice::from_ref(&agy)); // the idle write has not landed yet
+        agy.status = Status::Idle;
+        a.now_ms = 3_000;
+        a.observe_turns(Provider::Agy, std::slice::from_ref(&agy));
+        assert_eq!(a.is_unread(Provider::Agy, &id), !latch.is_empty(), "latch {latch:?}");
+    }); }
 }
 
 #[test]

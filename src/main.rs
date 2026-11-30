@@ -8,6 +8,7 @@
 //!   pane. Raw mode + alternate screen + §4.1's event loop.
 
 mod agents;
+mod agy;
 mod app;
 mod codex;
 mod pi;
@@ -479,6 +480,7 @@ fn run_sidebar(cli: &Cli, interval_ms: u64, codex: &settings::CodexSettings) -> 
     let interval = Duration::from_millis(interval_ms.clamp(INTERVAL_MIN_MS, INTERVAL_MAX_MS));
     let mut app = app::App::new(cli.session.clone(), width, interval, resolve_dark(cli));
     app.enable_pi_catalog();
+    app.enable_agy_catalog();
     // `t` gives the tab it creates its own sidebar, and the command that starts
     // one is built here, from the same `current_exe()` + `sh_join` builder the
     // launcher uses. `app` never imports `main`; the string is handed down, so
@@ -1018,7 +1020,7 @@ mod tests {
             window_viewers: Some(1),
             window_zoomed: false,
             detached: false,
-            shell: false, jump_from: None, pi_session: None, window_layout: None, narrow_saved: None,
+            shell: false, jump_from: None, pi_session: None, window_layout: None, narrow_saved: None, agy_conversation: None,
         }
     }
 
