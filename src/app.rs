@@ -307,6 +307,8 @@ pub enum PromptKind {
     NewCodex,
     /// `n` with a working directory for an interactive Pi pane.
     NewPi,
+    /// `n` with a working directory for an interactive agy pane.
+    NewAgy,
 }
 
 impl PromptKind {
@@ -315,7 +317,13 @@ impl PromptKind {
             Self::NewBackground => Provider::Claude,
             Self::NewCodex => Provider::Codex,
             Self::NewPi => Provider::Pi,
+            Self::NewAgy => Provider::Agy,
         }
+    }
+
+    /// Opens a TUI pane in the chosen directory instead of dispatching a task.
+    fn opens_pane(self) -> bool {
+        matches!(self, Self::NewPi | Self::NewAgy)
     }
 }
 
@@ -625,6 +633,7 @@ pub struct App {
     pub poll_error: Option<String>,
     pub codex: CodexPoll,
     pub(crate) pi: providers::PiPoll,
+    pub(crate) agy: providers::AgyPoll,
     /// Codex session operations; tests install explicit recorders.
     pub codex_stop: fn(&CodexConfig, &str) -> Result<(), CodexDiagnostic>,
     pub codex_start: fn(&CodexConfig, &str, &str) -> Result<String, CodexDiagnostic>,
@@ -849,6 +858,7 @@ impl App {
             poll_error: None,
             codex: Default::default(),
             pi: Default::default(),
+            agy: Default::default(),
             codex_stop: crate::codex::stop,
             codex_start: crate::codex::start,
             codex_delete: crate::codex::delete,
@@ -1132,7 +1142,10 @@ impl App {
             if let model::Status::Unknown(v) = &sess.status
                 && !v.is_empty()
             {
-                let label = format!("status {v:?}");
+                let label = match sess.provider {
+                    Provider::Agy => format!("agy status {v:?}"),
+                    _ => format!("status {v:?}"),
+                };
                 if !self.drift_seen.contains(&label) {
                     self.drift_pending.insert(label);
                 }
@@ -1926,7 +1939,7 @@ impl App {
         let answered = polled && match jump.provider {
             Provider::Claude => self.poll_error.is_none(),
             Provider::Codex => matches!(self.diagnostics.codex.health, providers::Health::Healthy),
-            Provider::Pi => false,
+            Provider::Pi | Provider::Agy => false,
         };
 
         // THE KEY MISMATCH resolved: `--bg` named it by short id, the cursor is
@@ -1938,7 +1951,7 @@ impl App {
             .find(|s| s.provider == jump.provider && match jump.provider {
                 Provider::Claude => s.id.as_deref() == Some(jump.short_id.as_str()),
                 Provider::Codex => s.session_id == jump.short_id,
-                Provider::Pi => false,
+                Provider::Pi | Provider::Agy => false,
             })
             .map(|s| (s.session_id.clone(), session_label(s)));
 
@@ -2467,6 +2480,7 @@ impl App {
         };
         let provider = sel.provider;
         let session_id = sel.session_id.clone();
+        let busy_agy = provider == Provider::Agy && sel.status == model::Status::Busy;
         // `pane_of_any`, not `pane_of`: a pane whose attach has exited into a
         // shell is still a pane ccmux opened and still the operator's to close
         // from here, even though nothing about the row says "open" any more.
@@ -2478,13 +2492,22 @@ impl App {
         // gone.
         let idx = self.pane_index_of(&pane);
         let where_ = self.tab_suffix(&pane);
+        // The agy process is the turn: closing the pane that runs it ends a
+        // running one, and agy then records it idle like a turn that
+        // finished. A parked or shell pane runs no agy, so a turn another
+        // process runs keeps its mark.
+        let ends_turn = busy_agy && self.panes.iter().any(|info| info.id == pane && !info.detached);
         match self.kill_owned_pane(&pane) {
             Ok(killed_here) => {
                 self.settle_after_kill(killed_here);
+                if ends_turn {
+                    self.unread_turn_stopped(provider, &session_id);
+                }
                 let outcome = match provider {
                     Provider::Claude => "agent still running",
                     Provider::Codex => "Codex work stays on server",
                     Provider::Pi => "Pi session can be resumed",
+                    Provider::Agy => "agy conversation can be resumed",
                 };
                 match idx {
                     Some(i) => self.flash(
@@ -2747,6 +2770,7 @@ impl App {
         match sel.provider {
             Provider::Codex => return self.stop_codex_and_arm(&sel),
             Provider::Pi => return self.arm_pi_delete(&sel),
+            Provider::Agy => return self.arm_agy_delete(&sel),
             Provider::Claude => {}
         }
         if !sel.is_attachable() {
@@ -2804,25 +2828,46 @@ impl App {
         self.stop_arm = Some(arm);
     }
 
-    /// Stop an active Codex turn, then offer deletion of the captured thread.
-    fn pi_delete_available(&mut self, session_id: &str) -> bool {
+    /// Pi and agy keep a conversation only while their TUI runs, so deleting
+    /// one under a live ccmux pane is refused. Parked panes do not count.
+    fn local_delete_available(&mut self, provider: Provider, session_id: &str) -> bool {
         if self.degraded { return true; }
         self.refresh_panes();
         if !self.panes_fresh || !self.tabs_fresh {
-            self.flash("Could not verify Pi panes — deletion cancelled", MsgLevel::Warn);
+            let what = match provider {
+                Provider::Pi => "Pi",
+                Provider::Agy => "agy",
+                Provider::Claude | Provider::Codex => unreachable!("only Pi and agy delete locally"),
+            };
+            self.flash(format!("Could not verify {what} panes — deletion cancelled"), MsgLevel::Warn);
             return false;
         }
-        if self.panes_showing(Provider::Pi, session_id).iter().any(|pane|
+        if self.panes_showing(provider, session_id).iter().any(|pane|
             self.panes.iter().any(|info| &info.id == pane && !info.detached))
         {
-            self.flash("Exit the Pi session before deleting its file", MsgLevel::Warn);
+            self.flash(match provider {
+                Provider::Pi => "Exit the Pi session before deleting its file",
+                Provider::Agy => "Exit the agy conversation before deleting it",
+                Provider::Claude | Provider::Codex => unreachable!("only Pi and agy delete locally"),
+            }, MsgLevel::Warn);
             return false;
         }
         true
     }
 
+    fn arm_agy_delete(&mut self, session: &Session) {
+        if !self.local_delete_available(Provider::Agy, &session.session_id) { return; }
+        self.open_window(StopArm {
+            provider: Provider::Agy,
+            session_id: session.session_id.clone(),
+            short_id: session.id.clone().unwrap_or_default(),
+            name: session.name.clone(),
+            at: Instant::now(),
+        });
+    }
+
     fn arm_pi_delete(&mut self, session: &Session) {
-        if !self.pi_delete_available(&session.session_id) { return; }
+        if !self.local_delete_available(Provider::Pi, &session.session_id) { return; }
         match crate::pi::file_identity(&session.session_id) {
             Ok(identity) => self.open_window(StopArm {
                 provider: Provider::Pi,
@@ -2835,6 +2880,7 @@ impl App {
         }
     }
 
+    /// Stop an active Codex turn, then offer deletion of the captured thread.
     fn stop_codex_and_arm(&mut self, session: &Session) {
         if let Some(reason) = self.codex_delete_refusal(session, true) {
             self.flash(reason, MsgLevel::Warn);
@@ -2851,7 +2897,7 @@ impl App {
                 self.flash(format!("stop failed: {}", error.message), MsgLevel::Error);
                 return;
             }
-            self.unread_turn_stopped(&session.session_id);
+            self.unread_turn_stopped(Provider::Codex, &session.session_id);
             self.act_force_refresh();
         }
         let label = session_label(session);
@@ -2998,7 +3044,7 @@ impl App {
         }
         match arm.provider {
             Provider::Codex => return self.run_codex_delete(arm),
-            Provider::Pi => return self.run_pi_delete(arm),
+            Provider::Pi | Provider::Agy => return self.run_local_delete(arm),
             Provider::Claude => {}
         }
         let label = model::truncate_end(&arm.name, LABEL_MAX);
@@ -3046,15 +3092,25 @@ impl App {
         self.stamp_ctrl_x(Instant::now());
     }
 
-    fn run_pi_delete(&mut self, arm: StopArm) {
+    /// Pi deletes the captured file; agy deletes through its own CLI, which
+    /// also refuses a conversation another agy process holds open.
+    fn run_local_delete(&mut self, arm: StopArm) {
+        let provider = arm.provider;
         if !self.selected_session().is_some_and(|row|
-            row.provider == Provider::Pi && row.session_id == arm.session_id)
+            row.provider == provider && row.session_id == arm.session_id)
         {
             self.flash("Selection changed — deletion cancelled", MsgLevel::Warn);
-        } else if self.pi_delete_available(&arm.session_id) {
-            match crate::pi::delete(&arm.session_id, &arm.short_id) {
+        } else if self.local_delete_available(provider, &arm.session_id) {
+            let deleted = match provider {
+                Provider::Pi => crate::pi::delete(&arm.session_id, &arm.short_id),
+                Provider::Agy => crate::agy::delete(&arm.session_id),
+                Provider::Claude | Provider::Codex => unreachable!("run_delete routes only Pi and agy here"),
+            };
+            match deleted {
                 Ok(()) => {
-                    self.sessions.retain(|row| row.provider != Provider::Pi || row.session_id != arm.session_id);
+                    // A parked pane would only resume what no longer exists.
+                    self.close_panes_of(provider, &arm.session_id);
+                    self.sessions.retain(|row| row.provider != provider || row.session_id != arm.session_id);
                     self.rebuild_rows();
                     let label = model::truncate_end(&arm.name, LABEL_MAX);
                     self.flash(format!("deleted {label}"), MsgLevel::Info);
@@ -3208,6 +3264,9 @@ impl App {
         } else if arm.provider == Provider::Pi {
             let prefix = if self.cx_refused { "too fast — Ctrl+X" } else { "Ctrl+X again" };
             Some(format!("{prefix}: delete Pi file for {label} — cannot be undone"))
+        } else if arm.provider == Provider::Agy {
+            let prefix = if self.cx_refused { "too fast — Ctrl+X" } else { "Ctrl+X again" };
+            Some(format!("{prefix}: delete agy conversation {label} — cannot be undone"))
         } else {
             if self.cx_refused {
                 // Says the last press did not count. At five rows and up it
@@ -3346,6 +3405,10 @@ impl App {
             self.flash("Open the Pi session to view its conversation", MsgLevel::Warn);
             return;
         }
+        if self.selected_session().is_some_and(|s| s.provider == Provider::Agy) {
+            self.flash("Open the agy conversation to view it", MsgLevel::Warn);
+            return;
+        }
         let Some(sel) = self.selected_session() else {
             return;
         };
@@ -3380,6 +3443,7 @@ impl App {
         self.force_poll = true;
         if self.codex_enabled() { self.codex.force = true; }
         self.pi.force = true;
+        self.agy.force = true;
         self.last_poll = Instant::now()
             .checked_sub(self.tick_interval())
             .unwrap_or_else(Instant::now);
@@ -3628,6 +3692,7 @@ impl App {
                 skipped: plan.skipped(),
                 codex: plan.codex,
                 pi: plan.pi,
+                agy: plan.agy,
                 agents,
             }),
             MsgLevel::Info,
@@ -3987,21 +4052,22 @@ impl App {
             return;
         };
 
-        if p.kind == PromptKind::NewPi {
-            if self.degraded {
-                self.flash("not inside tmux — Pi launch unavailable", MsgLevel::Warn);
-                return;
-            }
-            if self.pi.catalog.is_none() {
-                self.flash("Pi session directory unavailable", MsgLevel::Warn);
-                return;
-            }
+        let unavailable = match p.kind {
+            PromptKind::NewPi if self.degraded => Some("not inside tmux — Pi launch unavailable"),
+            PromptKind::NewPi if self.pi.catalog.is_none() => Some("Pi session directory unavailable"),
+            PromptKind::NewAgy if self.degraded => Some("not inside tmux — agy launch unavailable"),
+            PromptKind::NewAgy if self.agy.catalog.is_none() => Some("agy data directory unavailable"),
+            _ => None,
+        };
+        if let Some(reason) = unavailable {
+            self.flash(reason, MsgLevel::Warn);
+            return;
         }
 
         match p.kind {
-            PromptKind::NewBackground | PromptKind::NewCodex | PromptKind::NewPi => {
+            PromptKind::NewBackground | PromptKind::NewCodex | PromptKind::NewPi | PromptKind::NewAgy => {
                 let task = p.fields.get(1).map_or("", |task| task.trim());
-                if p.kind != PromptKind::NewPi && task.is_empty() {
+                if !p.kind.opens_pane() && task.is_empty() {
                     self.flash("task cannot be empty", MsgLevel::Warn);
                     return; // stay in the prompt
                 }
@@ -4088,22 +4154,27 @@ impl App {
     }
 
     fn start_from_prompt(&mut self, kind: PromptKind, cwd: &str, task: &str, created: Option<String>) {
-        if kind != PromptKind::NewPi {
-            self.dispatch_and_close(cwd, task, created);
-            return;
-        }
+        let label = match kind {
+            PromptKind::NewPi => "Pi",
+            PromptKind::NewAgy => "agy",
+            PromptKind::NewBackground | PromptKind::NewCodex => {
+                self.dispatch_and_close(cwd, task, created);
+                return;
+            }
+        };
 
         self.disarm_create();
-        match self.open_new_pi(cwd) {
+        let opened = if kind == PromptKind::NewPi { self.open_new_pi(cwd) } else { self.open_new_agy(cwd) };
+        match opened {
             Ok(()) => {
                 self.prompt = None;
                 self.mode = Mode::Normal;
-                self.pi.force = true;
+                if kind == PromptKind::NewPi { self.pi.force = true; } else { self.agy.force = true; }
             }
             Err(error) => {
                 let message = match created {
-                    Some(dir) => format!("created {dir}, but Pi launch failed: {error}"),
-                    None => format!("Pi launch failed: {error}"),
+                    Some(dir) => format!("created {dir}, but {label} launch failed: {error}"),
+                    None => format!("{label} launch failed: {error}"),
                 };
                 self.flash(message, MsgLevel::Error);
             }
@@ -4111,30 +4182,44 @@ impl App {
     }
 
     fn open_new_pi(&mut self, cwd: &str) -> Result<(), String> {
-        let cwd = Path::new(cwd).canonicalize().map_err(|error| error.to_string())?
-            .into_os_string().into_string().map_err(|_| "cwd is not UTF-8")?;
+        let cwd = canonical_utf8(cwd)?;
         let catalog = self.pi.catalog.as_ref().ok_or("Pi session directory unavailable")?;
         let path = catalog.new_session_path(&cwd).map_err(|error| error.to_string())?;
         let cmd = agents::new_pi_pane_cmd(&cwd, &path);
+        self.open_fresh_pane(Provider::Pi, path, cwd, "Pi session", &cmd)
+    }
+
+    /// agy creates the conversation only at the first prompt, so the pane is
+    /// mapped under a placeholder id until it reports the real one.
+    fn open_new_agy(&mut self, cwd: &str) -> Result<(), String> {
+        let cwd = canonical_utf8(cwd)?;
+        let placeholder = crate::agy::placeholder_id().map_err(|error| error.to_string())?;
+        let cmd = agents::new_agy_pane_cmd(&cwd, &placeholder);
+        self.open_fresh_pane(Provider::Agy, placeholder, cwd, "agy conversation", &cmd)
+    }
+
+    fn open_fresh_pane(
+        &mut self, provider: Provider, session_id: String, cwd: String, name: &str, cmd: &str,
+    ) -> Result<(), String> {
         self.refresh_panes();
         let (anchor, dir) = self.open_target(SplitDir::Vertical).ok_or("no pane to split — sidebar unmapped")?;
         let session = Session {
-            provider: Provider::Pi,
+            provider,
             codex: None,
             id: None,
-            session_id: path,
+            session_id,
             pid: None,
             cwd,
             kind: model::Kind::Interactive,
             started_at: self.now_ms,
-            name: "Pi session".into(),
+            name: name.into(),
             status: model::Status::Idle,
             state: None,
         };
-        let pane = self.split_session(&session, &cmd, &anchor, dir)
+        let pane = self.split_session(&session, cmd, &anchor, dir)
             .map_err(|(text, _)| text)?;
         if let Err(error) = tmux::select_pane(&self.tmux_session, &pane) {
-            self.flash(format!("opened Pi session, but focus failed: {}", tmux_msg(&error)), MsgLevel::Warn);
+            self.flash(format!("opened {name}, but focus failed: {}", tmux_msg(&error)), MsgLevel::Warn);
         }
         Ok(())
     }
@@ -4147,7 +4232,7 @@ impl App {
         let provider = self.prompt.as_ref().map_or(Provider::Claude, |p| p.kind.provider());
         let result = match provider {
             Provider::Claude => (self.dispatch)(provider, cwd, task).map_err(|error| agents_msg(&error)),
-            Provider::Pi => unreachable!("Pi has no background dispatch prompt"),
+            Provider::Pi | Provider::Agy => unreachable!("{provider:?} has no background dispatch prompt"),
             Provider::Codex => self.codex.settings.config()
                 .and_then(|config| (self.codex_start)(&config, cwd, task))
                 .map(Some).map_err(|error| error.message),
@@ -4302,13 +4387,13 @@ impl App {
         self.migrate_legacy();
         self.relink_maps();
         for pane in &self.panes {
-            if pane.pi_session.is_none() {
+            if pane.pi_session.is_none() && pane.agy_conversation.is_none() {
                 continue;
             }
             if Some(&pane.window_id) == self.own_window.as_ref() {
-                self.map_dirty |= self.map.relink_pi(pane);
+                self.map_dirty |= self.map.relink_reported(pane);
             } else if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.window == pane.window_id) {
-                tab.map.relink_pi(pane);
+                tab.map.relink_reported(pane);
             }
         }
         // MY window's map only — the thing I write. Entries for panes in other
@@ -5242,6 +5327,7 @@ impl App {
         let cwd = self
             .selected_session()
             .map(|s| s.cwd.clone())
+            .filter(|cwd| !cwd.is_empty())
             .or_else(|| {
                 std::env::current_dir()
                     .ok()
@@ -5250,7 +5336,7 @@ impl App {
             .unwrap_or_default();
         let (fields, focus) = match kind {
             PromptKind::NewBackground | PromptKind::NewCodex => (vec![cwd, String::new()], 1),
-            PromptKind::NewPi => (vec![cwd], 0),
+            PromptKind::NewPi | PromptKind::NewAgy => (vec![cwd], 0),
         };
         let cursor = fields.get(focus).map(|s| s.chars().count()).unwrap_or(0);
         self.prompt = Some(Prompt {
@@ -5361,6 +5447,7 @@ impl App {
                 };
                 self.open_prompt(match group {
                     Some(Group::Pi) => PromptKind::NewPi,
+                    Some(Group::Agy) => PromptKind::NewAgy,
                     Some(Group::Codex) => PromptKind::NewCodex,
                     _ => PromptKind::NewBackground,
                 });
@@ -5933,6 +6020,13 @@ fn agents_msg(e: &AgentsError) -> String {
     }
 }
 
+/// The directory a new Pi or agy pane starts in: resolved, and UTF-8 so the
+/// pane map and the shell command can carry it.
+fn canonical_utf8(cwd: &str) -> Result<String, String> {
+    Path::new(cwd).canonicalize().map_err(|error| error.to_string())?
+        .into_os_string().into_string().map_err(|_| "cwd is not UTF-8".into())
+}
+
 /// Footer text for a `TmuxError`. Same rationale as `agents_msg`.
 fn tmux_msg(e: &TmuxError) -> String {
     match e {
@@ -6015,6 +6109,7 @@ mod tests {
             poll_error: None,
             codex: Default::default(),
             pi: Default::default(),
+            agy: Default::default(),
             codex_stop: |_, _| panic!("unit test reached codex stop RPC"),
             codex_start: |_, _, _| panic!("unit test reached codex start RPC"),
             codex_delete: |_, _, _| panic!("unit test reached codex delete RPC"),
@@ -6753,7 +6848,7 @@ mod tests {
             window_viewers: Some(1),
             window_zoomed: false,
             detached: false,
-            shell: false, jump_from: None, pi_session: None, window_layout: None, narrow_saved: None,
+            shell: false, jump_from: None, pi_session: None, window_layout: None, narrow_saved: None, agy_conversation: None,
         }
     }
 

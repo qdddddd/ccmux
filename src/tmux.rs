@@ -96,6 +96,8 @@ pub const LATCH_SHELL: &str = "shell";
 /// no focus-in, and a focus-in can be lost (`focus-events off`).
 pub const OPT_PANE_JUMP_FROM: &str = "@ccmux_jump_from";
 pub const OPT_PANE_PI_SESSION: &str = "@ccmux_pi_session";
+/// Conversation id reported by the agy status-line link running in this pane.
+pub const OPT_PANE_AGY_CONVERSATION: &str = "@ccmux_agy_conversation";
 
 /// The empty `@ccmux_map` value. Still written once at session creation, and
 /// re-written by the legacy migration, purely so `main.rs`'s "this session is
@@ -206,7 +208,8 @@ const PANE_FMT: &str = concat!(
     "#{@ccmux_jump_from}\t",
     "#{@ccmux_pi_session}\t",
     "#{window_layout}\t",
-    "#{@ccmux_narrow_saved}",
+    "#{@ccmux_narrow_saved}\t",
+    "#{@ccmux_agy_conversation}",
 );
 
 const PANE_FIELDS: usize = 14;
@@ -437,6 +440,8 @@ pub struct PaneInfo {
     /// `#{@ccmux_narrow_saved}` (`OPT_NARROW_SAVED`) of this pane's window,
     /// raw. Present exactly while the window is in the narrow layout.
     pub narrow_saved: Option<String>,
+    /// Conversation id reported by the agy status-line link in this pane.
+    pub agy_conversation: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -940,6 +945,9 @@ fn parse_pane_line(line: &str) -> Result<PaneInfo, TmuxError> {
     let nonempty = |i: usize| parts.get(i).filter(|v| !v.is_empty()).map(|v| (*v).to_owned());
     let window_layout = nonempty(16);
     let narrow_saved = nonempty(17);
+    let agy_conversation = parts.get(18)
+        .filter(|id| crate::agy::valid_conversation_id(id))
+        .map(|id| (*id).to_owned());
 
     Ok(PaneInfo {
         id,
@@ -961,6 +969,7 @@ fn parse_pane_line(line: &str) -> Result<PaneInfo, TmuxError> {
         pi_session,
         window_layout,
         narrow_saved,
+        agy_conversation,
     })
 }
 
@@ -2245,6 +2254,9 @@ impl<'de> serde::Deserialize<'de> for PaneMap {
             if entry.provider == Provider::Pi && !crate::pi::valid_session_path(&entry.session_id) {
                 return Err(serde::de::Error::custom("invalid Pi session path in pane map"));
             }
+            if entry.provider == Provider::Agy && !crate::agy::valid_conversation_id(&entry.session_id) {
+                return Err(serde::de::Error::custom("invalid agy conversation id in pane map"));
+            }
             if panes.values().any(|e| e.session_id == entry.session_id && e.provider != entry.provider) {
                 return Err(serde::de::Error::custom("provider conflict in pane map"));
             }
@@ -2346,18 +2358,24 @@ impl PaneMap {
         changed
     }
 
-    /// Update only panes that already have a Pi launch record. The reported
-    /// path identifies the session even before Pi writes its first message.
-    pub fn relink_pi(&mut self, pane: &PaneInfo) -> bool {
-        let Some(path) = &pane.pi_session else { return false; };
+    /// Update only panes that already have a Pi or agy launch record, to the
+    /// session the pane itself reports. Pi reports its file before the first
+    /// message; agy reports a conversation once it exists, which replaces the
+    /// placeholder id of a fresh pane.
+    pub fn relink_reported(&mut self, pane: &PaneInfo) -> bool {
         let Some(entry) = self.get(&pane.id) else { return false; };
-        if entry.provider != Provider::Pi || entry.session_id == *path
-            || self.provider_conflict(Provider::Pi, path)
-        {
+        let provider = entry.provider;
+        let reported = match provider {
+            Provider::Pi => pane.pi_session.as_ref(),
+            Provider::Agy => pane.agy_conversation.as_ref(),
+            Provider::Claude | Provider::Codex => None,
+        };
+        let Some(id) = reported else { return false; };
+        if entry.session_id == *id || self.provider_conflict(provider, id) {
             return false;
         }
         let entry = self.panes.get_mut(pane.id.as_str()).expect("pane exists");
-        entry.session_id.clone_from(path);
+        entry.session_id.clone_from(id);
         entry.short_id.clear();
         true
     }
@@ -2902,7 +2920,7 @@ mod tests {
             window_viewers: Some(1),
             window_zoomed: false,
             detached: false,
-            shell: false, jump_from: None, pi_session: None, window_layout: None, narrow_saved: None,
+            shell: false, jump_from: None, pi_session: None, window_layout: None, narrow_saved: None, agy_conversation: None,
         }
     }
 
@@ -2976,7 +2994,7 @@ mod tests {
             window_viewers: Some(1),
             window_zoomed: false,
             detached: false,
-            shell: false, jump_from: None, pi_session: None, window_layout: None, narrow_saved: None,
+            shell: false, jump_from: None, pi_session: None, window_layout: None, narrow_saved: None, agy_conversation: None,
         }
     }
 

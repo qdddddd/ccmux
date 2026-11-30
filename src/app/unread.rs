@@ -60,12 +60,12 @@ pub struct Unread {
     /// (`snapshot_trusted`); any other row may be minutes old or a cached copy
     /// an incomplete Codex observation did not re-read.
     pub fresh: HashMap<Provider, BTreeSet<String>>,
-    /// Codex threads whose running turn `Ctrl+X` interrupted. The operator
-    /// ended that turn, so its end is no mark — Claude reports the same as
-    /// `state: stopped`, Codex only as `idle`. An id leaves at the first
-    /// observation that finds it not running; until then a lagging `active`
-    /// row does not re-arm `last_running`.
-    pub stopped: BTreeSet<String>,
+    /// Turns the operator ended: a Codex turn `Ctrl+X` interrupted, or an agy
+    /// turn whose pane `x` closed. Their end is no mark — Claude reports the
+    /// same as `state: stopped`, Codex and agy only as `idle`. An id leaves at
+    /// the first observation that finds it not running; until then a lagging
+    /// running row does not re-arm `last_running`.
+    pub stopped: BTreeMap<String, Provider>,
 }
 
 /// What one observation says about a row's turn.
@@ -138,7 +138,7 @@ impl App {
                 self.unread.stopped.remove(id);
             }
             match turn {
-                Turn::Running if self.unread.stopped.contains(id) => {}
+                Turn::Running if self.unread.stopped.contains_key(id) => {}
                 Turn::Running => {
                     // Never lowered: a look may have raised it past `now`
                     // (`raise_past_look`).
@@ -229,11 +229,11 @@ impl App {
         self.unread.fresh.remove(&provider);
     }
 
-    /// `Ctrl+X` interrupted a running Codex turn: the operator ended it, so it
-    /// is not marked (`Unread::stopped`).
-    pub(super) fn unread_turn_stopped(&mut self, id: &str) {
+    /// The operator ended a running turn, so it is not marked
+    /// (`Unread::stopped`).
+    pub(super) fn unread_turn_stopped(&mut self, provider: Provider, id: &str) {
         self.unread.last_running.remove(id);
-        self.unread.stopped.insert(id.to_string());
+        self.unread.stopped.insert(id.to_string(), provider);
     }
 
     /// Is any live pane mapped to this session, in ANY tab's map, on screen?
@@ -427,7 +427,7 @@ impl App {
             .filter(|o| o.provider == provider)
             .map(|o| &o.id)
             .chain(self.unread.last_running.iter().filter(|(_, (p, _))| *p == provider).map(|(id, _)| id))
-            .chain(self.unread.stopped.iter().filter(|_| provider == Provider::Codex))
+            .chain(self.unread.stopped.iter().filter(|(_, p)| **p == provider).map(|(id, _)| id))
             .filter(|id| !live.contains(id.as_str()))
             .cloned()
             .collect();
@@ -437,7 +437,7 @@ impl App {
             return;
         }
         self.unread.last_running.retain(|id, (p, _)| *p != provider || !retired.contains(id));
-        self.unread.stopped.retain(|id| !retired.contains(id));
+        self.unread.stopped.retain(|id, p| *p != provider || !retired.contains(id));
         let before = self.unread.log.ops.len();
         self.unread.log.ops.retain(|o| o.provider != provider || !retired.contains(&o.id));
         if self.unread.log.ops.len() != before {

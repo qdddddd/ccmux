@@ -123,6 +123,7 @@ pub struct Plan {
     /// Live Codex panes, including parked clients. Never restart targets.
     pub codex: usize,
     pub pi: usize,
+    pub agy: usize,
     /// EVERY SESSION A LIVE CCMUX PANE NAMES, respawned or not — the line
     /// between `R`'s two agent populations.
     ///
@@ -321,7 +322,7 @@ pub fn agent_verdict(s: &Session) -> Verdict {
     match s.group() {
         Group::Idle | Group::Completed => Verdict::Restart,
         Group::Working | Group::Blocked => Verdict::Busy,
-        Group::Codex | Group::Pi => Verdict::NotRunning,
+        Group::Codex | Group::Pi | Group::Agy => Verdict::NotRunning,
     }
 }
 
@@ -472,17 +473,20 @@ pub fn plan(tabs: &[TabInfo], panes: &[PaneInfo], me: Option<&PaneId>) -> Plan {
     let live: HashSet<&PaneId> = panes.iter().map(|p| &p.id).collect();
     let mut codex = HashSet::new();
     let mut pi = HashSet::new();
+    let mut agy = HashSet::new();
     for (raw, entry) in tabs.iter().flat_map(|t| &t.map.panes) {
         let panes = match entry.provider {
             Provider::Claude => continue,
             Provider::Codex => &mut codex,
             Provider::Pi => &mut pi,
+            Provider::Agy => &mut agy,
         };
         if let Some(id) = PaneId::parse(raw).filter(|id| live.contains(id)) {
             panes.insert(id);
         }
     }
-    let mut out = Plan { codex: codex.len(), pi: pi.len(), ..Plan::default() };
+    let mut out = Plan { codex: codex.len(), pi: pi.len(), agy: agy.len(), ..Plan::default() };
+    let other_provider = |pane: &PaneId| codex.contains(pane) || pi.contains(pane) || agy.contains(pane);
     let mut seen: HashSet<PaneId> = HashSet::new();
     if let Some(me) = me {
         // Never a target of a respawn, whatever the records say.
@@ -496,7 +500,7 @@ pub fn plan(tabs: &[TabInfo], panes: &[PaneInfo], me: Option<&PaneId>) -> Plan {
         // about the window that carries it.
         if let Some(sb) = tab.sidebar.as_ref()
             && live.contains(sb)
-            && !codex.contains(sb) && !pi.contains(sb)
+            && !other_provider(sb)
             && panes.iter().any(|p| &p.id == sb && p.window_id == tab.window)
             && seen.insert(sb.clone())
         {
@@ -513,7 +517,7 @@ pub fn plan(tabs: &[TabInfo], panes: &[PaneInfo], me: Option<&PaneId>) -> Plan {
             let Some(pane) = PaneId::parse(raw) else {
                 continue;
             };
-            if !live.contains(&pane) || codex.contains(&pane) || pi.contains(&pane) {
+            if !live.contains(&pane) || other_provider(&pane) {
                 continue;
             }
             // HELD, whichever arm the pane lands in below — and BEFORE the
@@ -673,6 +677,7 @@ pub struct Report {
     pub skipped: usize,
     pub codex: usize,
     pub pi: usize,
+    pub agy: usize,
     /// The agent pass.
     pub agents: Agents,
 }
@@ -748,6 +753,9 @@ pub fn note(r: &Report) -> String {
     }
     if r.pi > 0 {
         s.push_str(&format!("; Pi panes skipped: {}", r.pi));
+    }
+    if r.agy > 0 {
+        s.push_str(&format!("; agy panes skipped: {}", r.agy));
     }
     s
 }
@@ -1075,7 +1083,7 @@ mod tests {
             window_viewers: Some(1),
             window_zoomed: false,
             detached: false,
-            shell: false, jump_from: None, pi_session: None, window_layout: None, narrow_saved: None,
+            shell: false, jump_from: None, pi_session: None, window_layout: None, narrow_saved: None, agy_conversation: None,
         }
     }
 
@@ -1752,6 +1760,7 @@ mod tests {
             skipped,
             codex: 0,
             pi: 0,
+            agy: 0,
             agents: Agents::default(),
         };
         assert_eq!(note(&r(3, 4, 0, 0)), "restarted 3 sidebars, 4 panes");
@@ -1834,6 +1843,7 @@ mod tests {
                 skipped: 4,
                 codex: 0,
                 pi: 0,
+                agy: 0,
                 agents: Agents {
                     restarted: 1,
                     busy: 2,

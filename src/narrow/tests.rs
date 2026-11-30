@@ -22,6 +22,7 @@ fn pane(id: &str, index: u32, top: u16, width: u16, height: u16, active: bool) -
         pi_session: None,
         window_layout: None,
         narrow_saved: None,
+        agy_conversation: None,
     }
 }
 

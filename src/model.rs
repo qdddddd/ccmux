@@ -14,6 +14,7 @@ pub enum Provider {
     Claude,
     Codex,
     Pi,
+    Agy,
 }
 
 impl Provider {
@@ -117,6 +118,7 @@ pub enum Group {
     /// All Codex states stay together, after the four Claude groups.
     Codex = 4,
     Pi = 5,
+    Agy = 6,
 }
 
 impl Group {
@@ -128,11 +130,12 @@ impl Group {
             Group::Completed => "Completed",
             Group::Codex => "Codex",
             Group::Pi => "Pi",
+            Group::Agy => "agy",
         }
     }
 
-    pub fn all() -> [Group; 6] {
-        [Group::Blocked, Group::Working, Group::Idle, Group::Completed, Group::Codex, Group::Pi]
+    pub fn all() -> [Group; 7] {
+        [Group::Blocked, Group::Working, Group::Idle, Group::Completed, Group::Codex, Group::Pi, Group::Agy]
     }
 
     /// SPEC §3.1 surface. `App::cycle_group` walks `rows`' header positions
@@ -145,7 +148,8 @@ impl Group {
             Group::Idle => Group::Completed,
             Group::Completed => Group::Codex,
             Group::Codex => Group::Pi,
-            Group::Pi => Group::Blocked,
+            Group::Pi => Group::Agy,
+            Group::Agy => Group::Blocked,
         }
     }
 
@@ -153,7 +157,8 @@ impl Group {
     #[allow(dead_code)]
     pub fn prev(self) -> Group {
         match self {
-            Group::Blocked => Group::Pi,
+            Group::Blocked => Group::Agy,
+            Group::Agy => Group::Pi,
             Group::Pi => Group::Codex,
             Group::Working => Group::Blocked,
             Group::Idle => Group::Working,
@@ -262,6 +267,7 @@ impl Session {
         match self.provider {
             Provider::Codex => return Group::Codex,
             Provider::Pi => return Group::Pi,
+            Provider::Agy => return Group::Agy,
             Provider::Claude => {}
         }
         match &self.state {
@@ -324,6 +330,10 @@ impl Session {
                 out.push_str(&self.session_id);
             }
             Provider::Pi => out.push_str(" pi"),
+            Provider::Agy => {
+                out.push_str(" agy ");
+                out.push_str(&self.session_id);
+            }
             Provider::Claude => {}
         }
         out.to_lowercase()
@@ -1111,14 +1121,16 @@ mod tests {
         assert_eq!(Group::Codex.title(), "Codex");
         assert_eq!(
             Group::all(),
-            [Group::Blocked, Group::Working, Group::Idle, Group::Completed, Group::Codex, Group::Pi]
+            [Group::Blocked, Group::Working, Group::Idle, Group::Completed, Group::Codex, Group::Pi, Group::Agy]
         );
         assert_eq!(Group::Blocked.next(), Group::Working);
         assert_eq!(Group::Working.next(), Group::Idle);
         assert_eq!(Group::Completed.next(), Group::Codex);
         assert_eq!(Group::Codex.next(), Group::Pi);
-        assert_eq!(Group::Pi.next(), Group::Blocked);
-        assert_eq!(Group::Blocked.prev(), Group::Pi);
+        assert_eq!(Group::Pi.next(), Group::Agy);
+        assert_eq!(Group::Agy.next(), Group::Blocked);
+        assert_eq!(Group::Blocked.prev(), Group::Agy);
+        assert_eq!(Group::Agy.prev(), Group::Pi);
         assert_eq!(Group::Pi.prev(), Group::Codex);
         assert_eq!(Group::Codex.prev(), Group::Completed);
         assert_eq!(Group::Working.prev(), Group::Blocked);

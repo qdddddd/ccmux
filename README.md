@@ -1,7 +1,8 @@
 # ccmux
 
 A tmux-backed, neovim-style frontend for Claude Code background sessions,
-Codex sessions and local Pi sessions.
+Codex sessions, local Pi sessions and local agy (Antigravity CLI)
+conversations.
 
 `claude agents` gives you a fleet view. ccmux gives you a workspace: a session
 list pinned to the left of a tmux window, with the real agent TUIs open in
@@ -37,7 +38,8 @@ cargo install --path .
 ```
 
 Requires `tmux` and the `claude` CLI on `PATH`, and Rust with edition 2024.
-The `codex` and `pi` CLIs are needed to open their respective sessions.
+The `codex`, `pi` and `agy` CLIs are needed to open their respective sessions.
+Listing agy conversations also needs the `sqlite3` CLI.
 
 ## Launch
 
@@ -166,8 +168,49 @@ Pi panes launched before installing a build with session tracking.
 Exit any running Pi client for the session before deleting its file. On a Pi
 row, press `Ctrl-x`, then press it again within 2 seconds after the confirmation
 appears. This permanently deletes the selected `.jsonl` file. ccmux checks for
-active panes it opened for the session in this workspace. A Pi row represents a
-saved file. It carries no live turn or unread status.
+active panes it opened for the session in this workspace, and closes the panes
+parked on it once the file is gone. A Pi row represents a saved file. It carries no live turn or unread status.
+
+## agy sessions
+
+The **agy** group lists the Antigravity CLI's saved conversations, most
+recently active first. The row uses agy's conversation title, or the first
+prompt before agy has titled it. ccmux reads
+`~/.gemini/antigravity-cli/conversation_summaries.db` through the `sqlite3`
+CLI, which ships with macOS and is the `sqlite3` package on most Linux
+distributions. Empty conversations and subagent conversations are not listed.
+`CCMUX_AGY_BIN` selects the agy executable. `sqlite3`, `agy` and the variable
+must be available to the sidebar's tmux environment.
+
+A row shows `●` while a turn runs and `○` otherwise. A turn that ends while no
+pane showing it is on screen gets the green unread mark, as Claude turns do.
+
+Use `Enter`, `v`, `s` or `t` to resume a conversation with
+`agy --conversation <id>` in its workspace directory. agy has no server to
+detach from: the agy process in the pane is the conversation, so `x` ends it,
+together with any turn in progress, which then gets no unread mark. `/quit` parks the pane. Enter resumes the
+conversation the pane last showed, `s` opens a shell, and `q` closes the pane.
+On an agy row or the agy group heading, `n` asks for a working directory and
+opens a fresh agy in a side-by-side split. agy asks before it works in a
+directory it does not trust yet; ccmux leaves that prompt to you.
+
+ccmux starts agy with a `statusLine` command, passed through `--settings`,
+that reports the open conversation to its pane. The command prints nothing,
+so agy's own status line stays as it is. It is how a fresh pane links to the
+conversation agy creates at the first prompt, and how a pane follows
+`/resume`. After `/new`, agy creates the conversation at the next prompt, so
+until then the pane stays linked to the one it showed before. If agy's `settings.json` already defines a `statusLine`, ccmux
+keeps it and starts agy without the link. A pane then stays mapped to the
+conversation it opened, and a fresh pane maps to none, so resuming it from the
+park prompt starts another new conversation.
+`d/u` hide and restore rows, `r` refreshes, and `R` skips agy panes.
+
+On an agy row, press `Ctrl-x`, then press it again within 2 seconds after the
+confirmation appears. This runs `agy conversations clean --yes <id>`, which
+permanently deletes the conversation and its subagents. ccmux refuses while a
+pane it opened is running the conversation (a parked pane does not count), and
+agy refuses a conversation that another agy process has open. A delete closes
+the panes parked on the conversation.
 
 ## Keys
 
@@ -184,7 +227,7 @@ Stop and delete behavior depends on the selected provider.
 | `v` / `s` | Open in a side-by-side / stacked split. With two or more panes beside the sidebar, pick which one to split |
 | `t` | Open in a new tab |
 | `x` | Close the session's pane. Claude and Codex work stays on the server |
-| `Ctrl-x` | Claude/Codex: stop or offer deletion. Pi: offer file deletion. Press again within 2 s to confirm |
+| `Ctrl-x` | Claude/Codex: stop or offer deletion. Pi: offer file deletion. agy: offer conversation deletion. Press again within 2 s to confirm |
 | `n` | Start a session for the selected provider |
 | `L` | Show the session's logs |
 | `d` / `u` | Hide the row from the list / undo the last hide |
@@ -231,8 +274,9 @@ Focusing the sidebar any other way leaves the cursor alone.
 Claude rows list only background sessions: those started with `claude --bg` or `n`.
 Interactive Claude sessions cannot be attached into a split, so they are left out.
 
-Groups run **Blocked**, **Working**, **Idle**, **Completed**, **Codex**, **Pi**.
-The first four contain Claude rows. Codex and Pi each have their own group.
+Groups run **Blocked**, **Working**, **Idle**, **Completed**, **Codex**, **Pi**,
+**agy**. The first four contain Claude rows. Codex, Pi and agy each have their
+own group.
 Empty groups have no header.
 
 | Glyph | Meaning |
@@ -348,8 +392,8 @@ leaves it alone. `x` still closes it.
 ## Starting a session with `n`
 
 For Claude and Codex, `n` asks for a task and a working directory, prefilled
-from the selected row. For Pi, it asks for a working directory and opens the
-Pi TUI. The directory field expands `~` and `Tab`-completes. If the directory
+from the selected row. For Pi and agy, it asks for a working directory and
+opens the TUI. The directory field expands `~` and `Tab`-completes. If the directory
 does not exist, a second `Enter` creates it. Only one level is created, and
 never over an existing file.
 
@@ -374,6 +418,7 @@ as they are.
 | Detached panes | Skipped, and counted as `skipped` |
 | Codex panes | Skipped; the app-server is untouched |
 | Pi panes | Skipped |
+| agy panes | Skipped |
 | Agents attached anywhere else on the machine | Skipped |
 
 A restarted agent keeps its id, name and conversation. Its age resets, because
@@ -391,7 +436,8 @@ v2 pane map, including Claude pane records, and strip Codex dismissal tags.
 
 ## Safety
 
-- `x` closes a pane. This ends a local Pi process. Claude and Codex work stays on the server.
+- `x` closes a pane. This ends a local Pi or agy process, and with it an agy
+  turn in progress. Claude and Codex work stays on the server.
 - `d` only hides a row.
 - On a Claude row, `Ctrl-x` is the only verb that can **delete** a session.
   The first press stops it; the conversation is kept and `Enter` resumes it.
@@ -408,8 +454,10 @@ v2 pane map, including Claude pane records, and strip Codex dismissal tags.
   presses until its 2 s would have ended only say
   `delete window closed — nothing deleted`. A press within 750 ms of the
   previous one is ignored, and the footer says so; a held key deletes nothing.
-- A Claude or Codex delete closes the panes parked on that session and leaves login shells open.
+- A delete closes the panes parked on that session and leaves login shells open.
 - On a Pi row, the first `Ctrl-x` offers file deletion. A confirmed second press removes the session file.
+- On an agy row, the first `Ctrl-x` offers deletion. A confirmed second press
+  runs `agy conversations clean`, which removes the conversation and its subagents.
 - `R` also runs `claude stop` and `claude respawn`, only on idle or done agents,
   and resumes each one straight away. It never deletes anything and never starts
   a session that was not running.
@@ -430,8 +478,10 @@ stall the sidebar for longer than that.
 ## Degraded mode
 
 `ccmux sidebar` also runs outside tmux. The list, filtering, `n`, `L`,
-`d` and `u` work, and so does `Ctrl-x` on Claude and Pi rows. `Enter`, `v`, `s`, `t`,
-`x`, `R` and `Ctrl-x` on Codex rows refuse with a message.
+`d` and `u` work, and so does `Ctrl-x` on Claude, Pi and agy rows. `Enter`, `v`, `s`, `t`,
+`x`, `R` and `Ctrl-x` on Codex rows refuse with a message, and so does `n`
+for a Pi or agy session, which needs a pane. `L` never applies to Pi and agy
+rows.
 
 ## Development
 

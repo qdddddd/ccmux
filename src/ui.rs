@@ -509,6 +509,8 @@ fn name_tier(sess: &Session, p: &Palette) -> Color {
         Group::Blocked | Group::Working => p.fg,
         Group::Idle => p.gray,
         Group::Completed | Group::Pi => p.dim,
+        // Most agy rows are saved conversations no process has open.
+        Group::Agy => if sess.status == Status::Busy { p.fg } else { p.dim },
         Group::Codex => match sess.state {
             Some(State::Blocked | State::Working) => p.fg,
             Some(State::Unloaded) => p.dim,
@@ -527,7 +529,7 @@ fn group_accent(g: Group, p: &Palette) -> Color {
         Group::Working => p.orange,
         Group::Idle => p.blue,
         Group::Completed => p.gray,
-        Group::Codex | Group::Pi => p.aqua,
+        Group::Codex | Group::Pi | Group::Agy => p.aqua,
     }
 }
 
@@ -633,8 +635,9 @@ fn status_glyph(sess: &Session, p: &Palette) -> (&'static str, Color) {
             _ => ("◐", p.blue),
         },
         Group::Codex if sess.state == Some(State::Working) => ("●", p.orange),
+        Group::Agy if sess.status == Status::Busy => ("●", p.orange),
         Group::Pi => ("◇", p.gray),
-        Group::Idle | Group::Codex => ("○", p.gray),
+        Group::Idle | Group::Codex | Group::Agy => ("○", p.gray),
         // Unreachable in practice — `group()` returns Completed only for
         // `Done`/`Stopped`, and both returned above — but kept as a real arm
         // rather than an `unreachable!`, because `draw` must never panic.
@@ -909,6 +912,7 @@ fn draw_detail(f: &mut Frame, area: Rect, app: &App, p: &Palette) {
     let short = sess.id.clone().unwrap_or_else(|| "—".to_string());
     let kind = match sess.provider {
         Provider::Pi => "pi",
+        Provider::Agy => "agy",
         Provider::Codex => "codex",
         Provider::Claude => match sess.kind {
             Kind::Background => "background",
@@ -1207,7 +1211,8 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &App, p: &Palette) {
         return;
     }
     let m = margin(w);
-    let pi_selected = selected_session(app).is_some_and(|row| row.provider == Provider::Pi);
+    let selected = selected_session(app).map(|row| row.provider);
+    let tui_only = matches!(selected, Some(Provider::Pi | Provider::Agy));
     let mut spans: Vec<Span> = Vec::new();
     let mut used = 0usize;
     // The pairs only start appearing once the layout has a gutter and a margin
@@ -1216,9 +1221,10 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &App, p: &Palette) {
         let budget = w - m - hw - 1; // the rail, plus at least one blank column
         let hints = if app.narrow.on { NARROW_HINTS } else { HINTS };
         for &(key, text) in hints {
-            let text = match (pi_selected, key) {
-                (true, "C-x") => "delete file",
-                (true, "L") => continue,
+            let text = match (selected, key) {
+                (Some(Provider::Pi), "C-x") => "delete file",
+                (Some(Provider::Agy), "C-x") => "delete",
+                (_, "L") if tui_only => continue,
                 (_, "w") if app.narrow.on && app.narrow.tall => "back",
                 _ => text,
             };
@@ -1455,10 +1461,11 @@ fn draw_prompt(f: &mut Frame, area: Rect, kind: PromptKind, prompt: Option<&Prom
         PromptKind::NewBackground => " new background session ",
         PromptKind::NewCodex => " new Codex session ",
         PromptKind::NewPi => " new Pi session ",
+        PromptKind::NewAgy => " new agy conversation ",
     };
     let labels: &[&str] = match kind {
         PromptKind::NewBackground | PromptKind::NewCodex => &["cwd ", "task"],
-        PromptKind::NewPi => &["cwd"],
+        PromptKind::NewPi | PromptKind::NewAgy => &["cwd"],
     };
 
     let want_h = (labels.len() as u16).saturating_add(5);
@@ -1736,6 +1743,7 @@ mod tests {
             poll_error: None,
             codex: Default::default(),
             pi: Default::default(),
+            agy: Default::default(),
             codex_stop: |_, _| panic!("render test reached codex stop RPC"),
             codex_start: |_, _, _| panic!("render test reached codex start RPC"),
             codex_delete: |_, _, _| panic!("render test reached codex delete RPC"),
@@ -1791,7 +1799,7 @@ mod tests {
             window_viewers: Some(1),
             window_zoomed: false,
             detached: false,
-            shell: false, jump_from: None, pi_session: None, window_layout: None, narrow_saved: None,
+            shell: false, jump_from: None, pi_session: None, window_layout: None, narrow_saved: None, agy_conversation: None,
         }
     }
 

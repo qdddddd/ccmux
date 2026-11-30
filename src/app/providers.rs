@@ -152,9 +152,16 @@ pub(crate) struct PiPoll {
     pub(super) force: bool,
 }
 
+#[derive(Default)]
+pub(crate) struct AgyPoll {
+    pub(super) catalog: Option<crate::agy::Catalog>,
+    last_attempt: Option<Instant>,
+    pub(super) force: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FailureCategory {
-    CommandUnavailable, CommandFailed, InvalidPayload, Codex(CodexFailureKind), PiCatalog,
+    CommandUnavailable, CommandFailed, InvalidPayload, Codex(CodexFailureKind), PiCatalog, AgyCatalog,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -217,6 +224,7 @@ impl ProviderDiagnostic {
             (Provider::Codex, true) => "codex refresh failed",
             (Provider::Codex, false) => "codex degraded",
             (Provider::Pi, _) => "pi sessions",
+            (Provider::Agy, _) => "agy conversations",
         };
         Some(format!("{label}: {}", pending.reason))
     }
@@ -227,6 +235,7 @@ pub struct Diagnostics {
     pub claude: ProviderDiagnostic,
     pub codex: ProviderDiagnostic,
     pi: ProviderDiagnostic,
+    agy: ProviderDiagnostic,
     runtime: BTreeMap<String, RuntimeWarning>,
     next_episode: u64,
     runtime_flash: Option<RuntimeFlash>,
@@ -245,6 +254,7 @@ impl App {
         let claude = self.poll_step(self.agents_poll);
         let codex = self.poll_codex();
         self.poll_pi();
+        self.poll_agy();
         if self.pending_jump.as_ref().is_some_and(|jump| jump.provider == Provider::Codex) {
             codex
         } else { claude }
@@ -273,6 +283,40 @@ impl App {
                 self.diagnostics.pi.success();
             }
             Err(error) => self.diagnostics.pi.failure(FailureCategory::PiCatalog, error.to_string()),
+        }
+    }
+
+    pub(crate) fn enable_agy_catalog(&mut self) {
+        self.agy.catalog = crate::agy::Catalog::from_env();
+    }
+
+    /// Every row of a successful read is fresh, so its turn status feeds the
+    /// unread marks exactly as a complete Claude listing does.
+    fn poll_agy(&mut self) {
+        let watched = self.watchers().polls();
+        let Some(catalog) = &mut self.agy.catalog else { return; };
+        let now = Instant::now();
+        let explicit = std::mem::take(&mut self.agy.force);
+        if !explicit && (!watched || self.agy.last_attempt.is_some_and(|last|
+            now.saturating_duration_since(last) < self.interval))
+        {
+            return;
+        }
+        self.agy.last_attempt = Some(now);
+        self.diagnostics.agy.explicit_refresh = explicit;
+        match catalog.poll(explicit) {
+            Ok(rows) => {
+                self.sessions.retain(|row| row.provider != Provider::Agy);
+                self.sessions.extend(rows.iter().cloned());
+                self.note_drift(&rows);
+                self.observe_turns(Provider::Agy, &rows);
+                self.reconcile_unread(Provider::Agy, true);
+                self.diagnostics.agy.success();
+            }
+            Err(error) => {
+                self.unread_poll_failed(Provider::Agy);
+                self.diagnostics.agy.failure(FailureCategory::AgyCatalog, error.to_string());
+            }
         }
     }
 
@@ -347,6 +391,7 @@ impl App {
             && let Some(text) = self.diagnostics.codex.take_ready(now, Provider::Codex)
         { parts.push(text); }
         if let Some(text) = self.diagnostics.pi.take_ready(now, Provider::Pi) { parts.push(text); }
+        if let Some(text) = self.diagnostics.agy.take_ready(now, Provider::Agy) { parts.push(text); }
         if parts.is_empty() { return false; }
         self.flash(parts.join("; "), MsgLevel::Error);
         self.msg_deadline = now.checked_add(MSG_TTL);
