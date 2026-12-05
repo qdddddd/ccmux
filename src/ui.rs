@@ -596,11 +596,6 @@ fn group_header_line(g: Group, count: usize, w: usize, p: &Palette) -> Line<'sta
 /// symptom was identical: a purple `?` filed under Idle. `App::note_drift` is
 /// what now makes the next one announce itself instead of hiding in plain
 /// sight — see the note there.
-/// The row's status glyph alone, for a pane's border title (§13.4).
-pub fn title_glyph(sess: &Session) -> &'static str {
-    status_glyph(sess, &Palette::light()).0
-}
-
 fn status_glyph(sess: &Session, p: &Palette) -> (&'static str, Color) {
     if matches!(sess.state, Some(State::Done)) {
         return ("✓", p.green);
@@ -1108,12 +1103,11 @@ const HINTS: &[(&str, &str)] = &[
     // and `C-x` already are.
     ("R", "restart"),
 ];
-/// The hint line in the narrow layout (§13.5): the strip is window-wide, so
-/// the verbs that only exist there lead and the rest follow in `HINTS` order.
+/// The hint line in the narrow layout (§13.8): `⏎` shows a session in the
+/// list's place, and splitting means nothing when one pane shows at a time,
+/// so `v/s` gives way to the rest in `HINTS` order.
 const NARROW_HINTS: &[(&str, &str)] = &[
     ("⏎", "view"),
-    ("w", "list"),
-    ("z", "full"),
     ("x", "close"),
     ("t", "tab"),
     ("d/u", "hide"),
@@ -1225,7 +1219,6 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &App, p: &Palette) {
                 (Some(Provider::Pi), "C-x") => "delete file",
                 (Some(Provider::Agy), "C-x") => "delete",
                 (_, "L") if tui_only => continue,
-                (_, "w") if app.narrow.on && app.narrow.tall => "back",
                 _ => text,
             };
             let pair = display_width(key) + 1 + display_width(text);
@@ -1318,8 +1311,7 @@ const KEYS: &[(&str, &str)] = &[
     ("/", "filter"),
     ("r", "refresh + re-even panes"),
     ("R", "restart ccmux + agents"),
-    ("w", "full width / tall list"),
-    ("z", "zoom the stage (narrow)"),
+    ("w", "toggle full width"),
     ("?", "this help"),
     ("q", "quit sidebar"),
     ("Esc", "cancel window/filter"),

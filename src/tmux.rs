@@ -985,30 +985,26 @@ pub fn assert_in_session(pane: &PaneId, session: &str) -> Result<(), TmuxError> 
     }
 }
 
-/// `tmux split-window <dir.tmux_flag()> -t <target> -P -F '#{pane_id}' -d -- <shell_cmd>`
+/// `tmux split-window <dir.tmux_flag()> -t <target> -P -F '#{pane_id}' -d [-Z] -- <shell_cmd>`
 /// `-d` keeps focus in the sidebar so the operator can keep driving the list.
+/// `keep_zoom` adds `-Z`: a zoomed window stays zoomed on the pane it shows
+/// instead of being released (the narrow layout, §13.5).
 /// Calls `assert_in_session(target, session)` first. Returns the new pane id.
 pub fn split(
     session: &str,
     target: &PaneId,
     dir: SplitDir,
+    keep_zoom: bool,
     shell_cmd: &str,
 ) -> Result<PaneId, TmuxError> {
     require_shell_cmd(shell_cmd)?;
     assert_in_session(target, session)?;
-    let out = tmux(&[
-        "split-window",
-        dir.tmux_flag(),
-        "-t",
-        target.as_str(),
-        "-P",
-        "-F",
-        "#{pane_id}",
-        "-d",
-        "--",
-        shell_cmd,
-    ])?;
-    parse_pane_id_output(&out)
+    let mut argv = vec!["split-window", dir.tmux_flag(), "-t", target.as_str(), "-P", "-F", "#{pane_id}", "-d"];
+    if keep_zoom {
+        argv.push("-Z");
+    }
+    argv.extend(["--", shell_cmd]);
+    parse_pane_id_output(&tmux(&argv)?)
 }
 
 /// Insert a pane to the LEFT of `target` (`split-window -h -b`). Used only to
@@ -2073,16 +2069,17 @@ fn parse_pick_saved(raw: &str) -> Option<PickSaved> {
 
 // ── The narrow layout (§13) ─────────────────────────────────────────────────
 //
-// The same displace-and-restore contract as the picker's labels: the border
-// options are recorded at WINDOW level before the first write, and the record
-// outlives the process, so a sidebar started in a narrow window (after `R` or
-// a crash) finds what it needs to put the window back.
+// One window option records the wide layout on the way in. It outlives the
+// process, so a sidebar started in a narrow window (after `R` or a crash)
+// finds what it needs to put the window back.
 
-/// WINDOW-scoped: what the narrow layout displaced, as `narrow::Saved` JSON.
-/// Present exactly while the window is in the narrow layout.
+/// WINDOW-scoped: the wide layout the narrow layout displaced, as
+/// `narrow::Saved` JSON. Present exactly while the window is in the narrow
+/// layout.
 pub const OPT_NARROW_SAVED: &str = "@ccmux_narrow_saved";
-/// PANE-scoped: a content pane's border title while narrow.
-pub const OPT_PANE_TITLE: &str = "@ccmux_title";
+/// PANE-scoped: a content pane's border title under version 1 of the narrow
+/// layout. Only ever unset now.
+const OPT_PANE_TITLE: &str = "@ccmux_title";
 
 /// The sidebar's row of a fresh listing, or the R2 refusal.
 fn live_sidebar<'a>(live: &'a [PaneInfo], session: &str, sidebar: &PaneId) -> Result<&'a PaneInfo, TmuxError> {
@@ -2091,29 +2088,39 @@ fn live_sidebar<'a>(live: &'a [PaneInfo], session: &str, sidebar: &PaneId) -> Re
         .ok_or_else(|| TmuxError::BadTarget(format!("pane {sidebar} is not in tmux session {session:?}")))
 }
 
-/// Turn on the narrow layout's border titles in `sidebar`'s window, after
-/// recording the window-level border options and `wide` (§13.6). A window
-/// that already holds a record keeps it: its border values are the narrow
-/// layout's own by then, and the record holds the operator's.
-pub fn enter_narrow(session: &str, sidebar: &PaneId, wide: (String, Vec<String>), format: &str) -> Result<(), TmuxError> {
-    let live = list_panes_in_session(session)?;
-    live_sidebar(&live, session, sidebar)?;
-    if window_level(sidebar, OPT_NARROW_SAVED)?.is_none() {
-        let (layout, panes) = wide;
-        let status = window_level(sidebar, BORDER_STATUS)?;
-        let saved = crate::narrow::Saved::new(layout, panes, status, window_level(sidebar, BORDER_FORMAT)?);
-        // BEFORE the first border write, as `show_pick_labels` does.
-        tmux(&["set-option", "-w", "-t", sidebar.as_str(), OPT_NARROW_SAVED, &saved.to_json()])?;
+/// Undo what an older build's narrow layout wrote into `window`: the border
+/// options back to `saved`'s (`None` = no override) and every pane title off.
+fn untitle(sidebar: &PaneId, live: &[PaneInfo], window: &WindowId, saved: &crate::narrow::Saved) -> Result<(), TmuxError> {
+    set_border_option(sidebar, BORDER_STATUS, saved.status.as_deref())?;
+    set_border_option(sidebar, BORDER_FORMAT, saved.format.as_deref())?;
+    for pane in live.iter().filter(|p| &p.window_id == window) {
+        // A pane that died since the listing took its option with it.
+        let _ = tmux(&["set-option", "-p", "-u", "-t", pane.id.as_str(), OPT_PANE_TITLE]);
     }
-    set_border_option(sidebar, BORDER_STATUS, Some("top"))?;
-    set_border_option(sidebar, BORDER_FORMAT, Some(format))
+    Ok(())
 }
 
-/// Put `sidebar`'s window back: the border options from `saved`, then
-/// `layout`, then every title in the window off, and the record last, so a
-/// failure part-way leaves the record for the next tick to finish from.
-/// Borders before the layout, because turning `pane-border-status` off gives
-/// the top row of panes a row back and the layout must land after that.
+/// Write `saved` as the record of `sidebar`'s window (§13.6). `old` is the
+/// record it replaces, when an older or later build left one: what that
+/// build's layout wrote goes first.
+pub fn record_narrow(
+    session: &str,
+    sidebar: &PaneId,
+    saved: &crate::narrow::Saved,
+    old: Option<&crate::narrow::Saved>,
+) -> Result<(), TmuxError> {
+    let live = list_panes_in_session(session)?;
+    let window = live_sidebar(&live, session, sidebar)?.window_id.clone();
+    if let Some(old) = old.filter(|o| o.titled()) {
+        untitle(sidebar, &live, &window, old)?;
+    }
+    tmux(&["set-option", "-w", "-t", sidebar.as_str(), OPT_NARROW_SAVED, &saved.to_json()]).map(|_| ())
+}
+
+/// Put `sidebar`'s window back (§13.6): an older build's titles off, then
+/// `layout` (which releases the narrow layout's zoom) or, with none, the zoom
+/// alone, and the record last, so a failure part-way leaves the record for
+/// the next pass to finish from.
 pub fn leave_narrow(
     session: &str,
     sidebar: &PaneId,
@@ -2122,40 +2129,29 @@ pub fn leave_narrow(
 ) -> Result<(), TmuxError> {
     let live = list_panes_in_session(session)?;
     let window = live_sidebar(&live, session, sidebar)?.window_id.clone();
-    set_border_option(sidebar, BORDER_STATUS, saved.status.as_deref())?;
-    set_border_option(sidebar, BORDER_FORMAT, saved.format.as_deref())?;
-    if let Some(layout) = layout {
-        apply_layout(session, sidebar, layout)?;
+    if saved.titled() {
+        untitle(sidebar, &live, &window, saved)?;
     }
-    for pane in live.iter().filter(|p| p.window_id == window) {
-        // A pane that died since the listing took its option with it.
-        let _ = tmux(&["set-option", "-p", "-u", "-t", pane.id.as_str(), OPT_PANE_TITLE]);
+    match layout {
+        Some(layout) => apply_layout(session, sidebar, layout)?,
+        None if live.iter().any(|p| p.window_id == window && p.window_zoomed) => {
+            tmux(&["resize-pane", "-Z", "-t", sidebar.as_str()])?;
+        }
+        None => {}
     }
     tmux(&["set-option", "-w", "-u", "-t", sidebar.as_str(), OPT_NARROW_SAVED]).map(|_| ())
 }
 
-/// Set (`Some`) or unset (`None`) `@ccmux_title` on each pane, for the panes
-/// of `sidebar`'s window only: one enumeration proves them all (R2).
-pub fn set_pane_titles(session: &str, sidebar: &PaneId, titles: &[(PaneId, Option<String>)]) -> Result<(), TmuxError> {
-    let live = list_panes_in_session(session)?;
-    let window = live_sidebar(&live, session, sidebar)?.window_id.clone();
-    for (pane, title) in titles {
-        if !live.iter().any(|p| &p.id == pane && p.window_id == window) {
-            return Err(TmuxError::BadTarget(format!("pane {pane} is not in the sidebar's window")));
-        }
-        match title {
-            Some(t) => tmux(&["set-option", "-p", "-t", pane.as_str(), OPT_PANE_TITLE, t])?,
-            None => tmux(&["set-option", "-p", "-u", "-t", pane.as_str(), OPT_PANE_TITLE])?,
-        };
+/// Fill `pane`'s window with `pane` and focus it (§13.5): `select-pane -Z`
+/// moves a zoom the window already has, with no frame un-zoomed in between,
+/// and `resize-pane -Z` zooms a window that has none. R2-gated.
+pub fn zoom_to(session: &str, pane: &PaneId) -> Result<(), TmuxError> {
+    assert_in_session(pane, session)?;
+    tmux(&["select-pane", "-Z", "-t", pane.as_str()])?;
+    if tmux(&["display-message", "-p", "-t", pane.as_str(), "#{window_zoomed_flag}"])? != "1" {
+        tmux(&["resize-pane", "-Z", "-t", pane.as_str()])?;
     }
     Ok(())
-}
-
-/// `resize-pane -Z -t <pane>`: zoom `pane`, or release the window's zoom.
-/// R2-gated.
-pub fn toggle_zoom(session: &str, pane: &PaneId) -> Result<(), TmuxError> {
-    assert_in_session(pane, session)?;
-    tmux(&["resize-pane", "-Z", "-t", pane.as_str()]).map(|_| ())
 }
 
 // ── The pane map ────────────────────────────────────────────────────────────
@@ -4250,9 +4246,9 @@ mod tests {
         assert!(matches!(kill_pane(sess, &ghost), Err(TmuxError::BadTarget(_))));
 
         // splits + the §1.3 geometry trace
-        let p1 = split(sess, &sidebar, SplitDir::Vertical, &sidebar_cmd).expect("vsplit");
+        let p1 = split(sess, &sidebar, SplitDir::Vertical, false, &sidebar_cmd).expect("vsplit");
         pin_sidebar(sess, &sidebar, 34);
-        let p2 = split(sess, &p1, SplitDir::Horizontal, &sidebar_cmd).expect("hsplit");
+        let p2 = split(sess, &p1, SplitDir::Horizontal, false, &sidebar_cmd).expect("hsplit");
         pin_sidebar(sess, &sidebar, 34);
 
         let panes = list_panes_in_session(sess).expect("relist");
@@ -4411,8 +4407,8 @@ mod tests {
 
         let sidebar = list_panes_in_session(SESS).expect("list")[0].id.clone();
         let cmd = sh_join(&["sleep", "600"]);
-        let p1 = split(SESS, &sidebar, SplitDir::Vertical, &cmd).expect("split 1");
-        let p2 = split(SESS, &p1, SplitDir::Vertical, &cmd).expect("split 2");
+        let p1 = split(SESS, &sidebar, SplitDir::Vertical, false, &cmd).expect("split 1");
+        let p2 = split(SESS, &p1, SplitDir::Vertical, false, &cmd).expect("split 2");
         let geometry = || {
             let mut g: Vec<_> = list_panes_in_session(SESS)
                 .expect("list")

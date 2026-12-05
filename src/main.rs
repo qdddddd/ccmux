@@ -56,8 +56,8 @@ pub struct Cli {
     #[arg(long, default_value_t = WIDTH_DEFAULT, global = true)]
     pub width: u16,
 
-    /// Stack the panes under a full-width sidebar in windows narrower than
-    /// this many columns; 0 never does
+    /// Show one pane at a time, the list or a session, in windows narrower
+    /// than this many columns; 0 never does
     #[arg(long, default_value_t = narrow::NARROW_BELOW_DEFAULT, global = true, value_name = "COLS")]
     pub narrow_below: u16,
 
@@ -684,8 +684,8 @@ fn event_loop(terminal: &mut Tui, app: &mut app::App) -> anyhow::Result<()> {
                     app.on_resize();
                     needs_draw = true;
                 }
-                // Narrow, the pane focus went to takes the stage now (§13.4).
-                Event::FocusLost => app.on_focus_lost(),
+                // Narrow, the pane focus went to fills the window now (§13.4).
+                Event::FocusLost => app.on_focus_change(),
                 _ => {}
             }
         }

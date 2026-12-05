@@ -105,12 +105,11 @@ pub fn turn_of(s: &Session) -> Turn {
 
 /// Is this pane on somebody's screen right now? The window must be rendered —
 /// the same expression `App::watchers` reads off the sidebar's own row — and
-/// in a zoomed window only the zoomed (active) pane is drawn. A pane one row
-/// tall, as the narrow layout collapses them (§13.7), shows one line of an
-/// agent TUI, which is not having looked at the session.
+/// in a zoomed window only the zoomed (active) pane is drawn, which is all the
+/// narrow layout ever shows (§13.7).
 pub fn pane_on_screen(info: &PaneInfo) -> bool {
     let rendered = info.window_viewers.map_or(info.session_clients > 0 && info.window_active, |v| v > 0);
-    rendered && (!info.window_zoomed || info.active) && info.height > crate::narrow::COLLAPSED_ROWS
+    rendered && (!info.window_zoomed || info.active)
 }
 
 impl App {

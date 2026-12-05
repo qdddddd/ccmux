@@ -1,125 +1,73 @@
 //! The narrow layout (SPEC §13): pure geometry, no tmux calls.
 //!
-//! Below `--narrow-below` columns the sidebar becomes a full-width strip at the
-//! top of its window and every content pane is stacked under it at the full
-//! window width: one tall pane, the stage, and the rest one row each.
+//! Below `--narrow-below` columns one pane fills the sidebar's window at a
+//! time, the list or a session, through tmux's zoom. Under the zoom every pane
+//! is window-wide, so changing which one fills the window changes only its
+//! height.
 
 use crate::tmux::{self, PaneId, PaneInfo};
 
 pub const NARROW_BELOW_DEFAULT: u16 = 90;
-/// Shorter windows keep the wide layout: a strip and a stage must both fit.
-pub const NARROW_MIN_ROWS: u16 = 16;
-/// The strip's rows, counting the border row that `pane-border-status top`
-/// takes from it: border, header, three list rows, footer.
-pub const STRIP_MIN: u16 = 6;
-pub const STRIP_MAX: u16 = 12;
-pub const STAGE_MIN: u16 = 8;
-/// A pane this short shows one line of an agent TUI: not enough to count as
-/// having looked at the session (§13.7).
-pub const COLLAPSED_ROWS: u16 = 1;
+/// The shortest cell `split-window -v` can halve: two one-row panes and the
+/// separator between them.
+const SPLIT_MIN_ROWS: u16 = 3;
 
-/// The window-level `pane-border-format` while narrow. The sidebar's own
-/// border row stays blank, found as its window's `@ccmux_tab_sidebar`; a
-/// content pane shows its `@ccmux_title`, or its command when ccmux has none
-/// for it. No literal pane id: tmux runs a border format through `strftime`
-/// before expanding it, and a `%0` there never matches (verified on 3.5a).
-/// Styles stay one per `#[...]`: a comma inside `#{?…}` separates branches.
-pub const TITLE_FORMAT: &str = "#{?#{==:#{pane_id},#{@ccmux_tab_sidebar}},,\
-    #[bold] #{?#{@ccmux_title},#{@ccmux_title},#{pane_current_command}} #[default]}";
-
-pub fn is_narrow(cols: u16, rows: u16, narrow_below: u16) -> bool {
-    narrow_below > 0 && cols < narrow_below && rows >= NARROW_MIN_ROWS
+pub fn is_narrow(cols: u16, narrow_below: u16) -> bool {
+    narrow_below > 0 && cols < narrow_below
 }
 
-/// Rows for the strip of a `rows`-tall window holding `content` panes besides
-/// the sidebar, or `None` when the stage cannot get `STAGE_MIN` rows. `tall`
-/// (narrow `w`) gives the strip everything but the stage's minimum.
-pub fn strip_rows(rows: u16, content: usize, tall: bool) -> Option<u16> {
-    let c = u16::try_from(content).ok().filter(|&c| c > 0)?;
-    // `c` separators and `c - 1` collapsed rows.
-    let fixed = c.checked_mul(2)?.checked_sub(1)?;
-    let spare = rows.checked_sub(fixed)?.checked_sub(STAGE_MIN)?;
-    if spare < STRIP_MIN {
-        return None;
-    }
-    Some(if tall { spare } else { (rows / 3).clamp(STRIP_MIN, STRIP_MAX).min(spare) })
+/// Is the pane's listed geometry its cell? Not for the zoomed pane, which tmux
+/// lists at the size of the window; every hidden pane keeps its cell.
+fn shows_cell(p: &PaneInfo) -> bool {
+    !(p.window_zoomed && p.active)
 }
 
-/// The stage of a WINDOW-SCOPED slice: `explicit` when it is a content pane,
-/// else the active content pane, else the tallest (the stage a stack already
-/// shows), ties to the lowest index.
-pub fn choose_stage(panes: &[PaneInfo], sidebar: &PaneId, explicit: Option<&PaneId>) -> Option<PaneId> {
-    let content = || panes.iter().filter(|p| &p.id != sidebar);
-    if let Some(p) = explicit.and_then(|e| content().find(|p| &p.id == e)) {
-        return Some(p.id.clone());
+/// Does a WINDOW-SCOPED slice need `column` under its zoom: is some pane whose
+/// cell is listed narrower than the window?
+pub fn needs_column(panes: &[PaneInfo]) -> bool {
+    let (cols, _) = tmux::window_extent(panes);
+    panes.iter().filter(|p| shows_cell(p)).any(|p| p.left != 0 || p.width != cols)
+}
+
+/// Every pane of a WINDOW-SCOPED slice window-wide, top to bottom in pane-list
+/// order, the rows shared evenly. tmux binds layout cells to panes by list
+/// position and ignores the ids in the string (§1.4), so the order is the
+/// list's. `None` when the window cannot give every pane a row.
+pub fn column(panes: &[PaneInfo]) -> Option<String> {
+    let mut all: Vec<&PaneInfo> = panes.iter().collect();
+    all.sort_by_key(|p| p.index);
+    let n = all.len();
+    let (cols, rows) = tmux::window_extent(panes);
+    let inner = rows.checked_sub(u16::try_from(n.checked_sub(1)?).ok()?)?;
+    let shares = tmux::even_shares(inner, n)?;
+    let mut cells = Vec::with_capacity(n);
+    let mut y = 0;
+    for (p, h) in all.iter().zip(&shares) {
+        cells.push(format!("{cols}x{h},0,{y},{}", p.id.num()));
+        y += h + 1;
     }
-    if let Some(p) = content().find(|p| p.active) {
-        return Some(p.id.clone());
-    }
-    content()
+    let body = if n == 1 { cells.remove(0) } else { format!("{cols}x{rows},0,0[{}]", cells.join(",")) };
+    Some(format!("{:04x},{body}", tmux::layout_checksum(&body)))
+}
+
+/// Where an open splits in a WINDOW-SCOPED slice (§13.5): the tallest pane
+/// whose cell is listed and can be halved, ties to the lowest index. `None`
+/// when no such pane is tall enough.
+pub fn split_anchor(panes: &[PaneInfo]) -> Option<PaneId> {
+    panes
+        .iter()
+        .filter(|p| shows_cell(p) && p.height >= SPLIT_MIN_ROWS)
         .max_by_key(|p| (p.height, std::cmp::Reverse(p.index)))
         .map(|p| p.id.clone())
 }
 
-/// One stacked layout: the `select-layout` string and the pane geometry tmux
-/// shows once it is applied with `pane-border-status top`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Stack {
-    pub layout: String,
-    /// `(pane, left, top, width, height)` per pane, in pane-list order.
-    pub expected: Vec<(PaneId, u16, u16, u16, u16)>,
-}
-
-impl Stack {
-    /// Does the window already show this stack? Compares what is on screen,
-    /// never whether anything changed (§1.3).
-    pub fn matches(&self, panes: &[PaneInfo]) -> bool {
-        panes.len() == self.expected.len()
-            && self.expected.iter().all(|(id, left, top, width, height)| {
-                panes.iter().any(|p| {
-                    &p.id == id && p.left == *left && p.top == *top && p.width == *width && p.height == *height
-                })
-            })
-    }
-}
-
 /// The sidebar and content panes of a WINDOW-SCOPED slice in pane-list order,
-/// or `None` unless the sidebar comes first: tmux binds layout cells to panes
-/// by list position and ignores the ids in the string (§1.4).
+/// or `None` unless the sidebar comes first (§1.4).
 fn ordered<'a>(panes: &'a [PaneInfo], sidebar: &PaneId) -> Option<(&'a PaneInfo, Vec<&'a PaneInfo>)> {
     let mut all: Vec<&PaneInfo> = panes.iter().collect();
     all.sort_by_key(|p| p.index);
     let (first, rest) = all.split_first()?;
     (&first.id == sidebar).then(|| (*first, rest.to_vec()))
-}
-
-/// The stack for a WINDOW-SCOPED slice: the sidebar as a strip across the top,
-/// then every content pane in pane-list order, `stage` tall and the rest one
-/// row. Panes never change places; moving the stage changes which cell is
-/// tall. `None` leaves the window alone.
-pub fn stack(panes: &[PaneInfo], sidebar: &PaneId, stage: &PaneId, tall: bool) -> Option<Stack> {
-    let (sb, content) = ordered(panes, sidebar)?;
-    if !content.iter().any(|p| &p.id == stage) {
-        return None;
-    }
-    let (cols, rows) = tmux::window_extent(panes);
-    let strip = strip_rows(rows, content.len(), tall)?;
-    let fixed = u16::try_from(content.len()).ok()?.checked_mul(2)?.checked_sub(1)?;
-    let stage_rows = rows.checked_sub(strip)?.checked_sub(fixed)?;
-
-    let mut cells = format!("{cols}x{strip},0,0,{}", sb.id.num());
-    // `pane-border-status top` turns the strip's first row into its border;
-    // every other pane's title sits on the separator above it.
-    let mut expected = vec![(sb.id.clone(), 0, 1, cols, strip - 1)];
-    let mut y = strip + 1;
-    for p in content {
-        let h = if &p.id == stage { stage_rows } else { COLLAPSED_ROWS };
-        cells.push_str(&format!(",{cols}x{h},0,{y},{}", p.id.num()));
-        expected.push((p.id.clone(), 0, y, cols, h));
-        y += h + 1;
-    }
-    let body = format!("{cols}x{rows},0,0[{cells}]");
-    Some(Stack { layout: format!("{:04x},{body}", tmux::layout_checksum(&body)), expected })
 }
 
 /// The wide layout put back when the window widens: the layout saved on the
@@ -154,10 +102,10 @@ pub fn row_layout(panes: &[PaneInfo], sidebar: &PaneId, sidebar_cols: u16) -> Op
     Some(format!("{:04x},{body}", tmux::layout_checksum(&body)))
 }
 
-const SAVED_VERSION: u32 = 1;
+const SAVED_VERSION: u32 = 2;
 
-/// `@ccmux_narrow_saved`: what the narrow layout displaced, written to the
-/// window before its first narrow write and removed when it goes wide.
+/// `@ccmux_narrow_saved`: the wide layout the narrow layout displaced, written
+/// to the window on the way in and removed when it goes wide.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Saved {
     v: u32,
@@ -166,19 +114,36 @@ pub struct Saved {
     pub layout: String,
     /// The content panes `layout` was taken with, in pane-list order.
     pub panes: Vec<String>,
-    /// Window-level `pane-border-status` before; `None` = no override.
+    /// Version 1 only: the window-level `pane-border-status` and
+    /// `pane-border-format` that build replaced with pane titles (`None` = no
+    /// override). Read, never written.
+    #[serde(default, skip_serializing)]
     pub status: Option<String>,
-    /// Window-level `pane-border-format` before; `None` = no override.
+    #[serde(default, skip_serializing)]
     pub format: Option<String>,
 }
 
 impl Saved {
-    pub fn new(layout: String, panes: Vec<String>, status: Option<String>, format: Option<String>) -> Self {
-        Self { v: SAVED_VERSION, layout, panes, status, format }
+    pub fn new(layout: String, panes: Vec<String>) -> Self {
+        Self { v: SAVED_VERSION, layout, panes, status: None, format: None }
     }
 
+    /// A record this build can read: its own, or version 1's.
     pub fn parse(raw: &str) -> Option<Self> {
-        serde_json::from_str::<Self>(raw).ok().filter(|s| s.v == SAVED_VERSION)
+        serde_json::from_str::<Self>(raw).ok().filter(|s| (1..=SAVED_VERSION).contains(&s.v))
+    }
+
+    /// What an unreadable record (a later build's) stands for: no layout, and
+    /// border options that may not be the operator's, dropped back to the
+    /// global config.
+    pub fn unreadable() -> Self {
+        Self { v: 0, ..Self::new(String::new(), Vec::new()) }
+    }
+
+    /// Did an older build write this record? Version 1's layout replaced the
+    /// window's border options with pane titles, and those go back first.
+    pub fn titled(&self) -> bool {
+        self.v < SAVED_VERSION
     }
 
     pub fn to_json(&self) -> String {

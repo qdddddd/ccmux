@@ -219,8 +219,9 @@ single spaces.
 
 ### 1.3 Sidebar width pinning and re-pinning
 
-**AMENDED BY §13:** in a narrow window the stack replaces the pin; the tick's
-step 7 is the layout pass (§13.3), which pins only while the window is wide.
+**AMENDED BY §13:** in a narrow window one pane at a time replaces the pin;
+the tick's step 7 is the layout pass (§13.3), which pins only while the
+window is wide.
 
 The sidebar width is not maintained by a tmux layout; it is re-asserted.
 
@@ -2289,8 +2290,8 @@ Vim-native. `KeyEventKind::Press` only. Unbound keys return `Action::None`.
 **AMENDED BY §§12.6, 12.8:** Tab/Shift-Tab include the fifth Codex group,
 skipping empty groups.
 
-**AMENDED BY §13.5:** in the narrow layout `Enter`, `v`, `s`, `x`, `w` and `r`
-behave as §13.5 says, and `z` zooms the stage.
+**AMENDED BY §13.5:** in the narrow layout `Enter`, `v`, `s`, `n`, `x`, `w`
+and `r` behave as §13.5 says.
 
 **AMENDMENT — `a` removed.** The Completed-group toggle is gone: the
 Completed group and Codex Unloaded rows are always listed, `build_rows`
@@ -2603,8 +2604,8 @@ is true of both cases (§8.5).
 
 ### 8.4 `v` / `s` — opening into a split
 
-**AMENDED BY §13.5:** in the narrow layout every open splits below the stage
-and the picker never appears.
+**AMENDED BY §13.5:** in the narrow layout every open is stacked under the
+zoom and shown full screen, and the picker never appears.
 
 ```
 act_open(dir):
@@ -3907,7 +3908,7 @@ representable, rather than made unlikely.
 | `@ccmux_tab_hidden` | **window** | that window's own sidebar | every sidebar, as a fold |
 | `@ccmux_tab_unread` | **window** | that window's own sidebar | every sidebar, as a fold (§11.6) |
 | `@ccmux_narrow_saved` | **window** | that window's own sidebar, while it is in the narrow layout (§13.6) | that window's sidebar |
-| `@ccmux_title` | **pane** | the sidebar of the pane's window, while it is narrow (§13.4) | tmux's `pane-border-format` |
+| `@ccmux_title` | **pane** | no longer written; unset by the sidebar of the pane's window when it finds a version 1 narrow record (§13.6) | nothing |
 | `@ccmux_tab_sidebar` | **window** | the launcher's heal, `t` (§8.10 step 7), AND that window's own sidebar — the only multi-writer key, and safely so: all three write the same function of ground truth, the pane id of the process that IS that window's sidebar. Nobody reads the value to compute the value, so there is no read-modify-write to lose and every writer converges. | every sidebar, the launcher |
 | `@ccmux_width` | session | the launcher only | every sidebar, every tick |
 | `@ccmux_map` | session | `configure_session` once, and the one-time migration | `main::run_launcher`'s ownership guard |
@@ -6066,58 +6067,50 @@ client. tmux scales the existing cells proportionally: measured on 3.5a, a
 window laid out `28 | 121 | 49/49` at 200x50 becomes `1 | 44 | 1/1` at 48x40,
 and §1.3's pin then puts the sidebar back to 28 columns. Every agent pane
 together gets 19 columns, extra panes end up 1 column wide, and the sidebar
-cuts names at 28 columns.
+cuts names at 28 columns. No split of 48 columns holds both a list and an
+agent TUI.
 
 ### 13.2 The layout
 
-The sidebar becomes a full-width **strip** across the top. Below it one
-content pane, the **stage**, gets the rest of the height at full width. Every
-other content pane is **collapsed** to one row under a border title.
+One pane fills the window at a time, through tmux's zoom: the **list view**
+is the sidebar zoomed, the **session view** a content pane zoomed. The pane
+that fills the window is the window's active pane, so focus and what is on
+screen never disagree.
 
 ```
-┌──────────────────────────────────────────────┐  ← strip's border row (blank)
-│ ccmux  5 sessions                          ● │  ← strip: the sidebar, full width
-│── Blocked (1) ───────────────────────────────│
-│  ▲ review auth pr                         4m │
-│── Working (2) ───────────────────────────────│
-│▌ ● api/refactor                           3m │
-│  ◐ flaky test                             1m │
-│ ⏎ view  w list  z full  x close       ? help │  ← footer
-├─ ● api/refactor ─────────────────────────────┤  ← stage title (pane border)
-│ ✶ Refactoring… 3m                            │
-│   live Claude TUI, all 48 columns            │
-│ ╭──────────────────────────────────────────╮ │
-│ │ >                                        │ │
-│ ╰──────────────────────────────────────────╯ │
-├─ ◐ flaky test ───────────────────────────────┤  ← collapsed: title + 1 row
-│   ? for shortcuts                            │
-└──────────────────────────────────────────────┘
+ list view                               session view
+┌──────────────────────────────────┐    ┌──────────────────────────────────┐
+│ ccmux  5 sessions              ● │    │ ✶ Refactoring… 3m                │
+│── Blocked (1) ───────────────────│    │   live Claude TUI, all 48        │
+│  ▲ review auth pr             4m │ ⏎  │   columns and every row          │
+│── Working (2) ───────────────────│ ─→ │                                  │
+│▌ ● api/refactor               3m │ ←─ │                                  │
+│  ◐ flaky test                 1m │ prefix e                              │
+│                                  │    │ ╭──────────────────────────────╮ │
+│ ⏎ view  x close  t tab    ? help │    │ │ >                            │ │
+└──────────────────────────────────┘    └──────────────────────────────────┘
 ```
 
-- **Nothing reflows sideways.** Every content pane is window-wide, staged or
-  collapsed, so moving the stage, collapsing a pane or zooming changes only
-  heights, and agent TUIs never re-wrap for it. Zooming the window instead
-  would leave the hidden panes in their squashed cells.
-- **Touch needs no bindings.** `mouse` is on (§1.2): tap the strip for the
-  list, the stage to type, a collapsed pane's row to bring it up (§13.4).
-- **The list and a session are on screen together**, and names fit: the strip
-  is as wide as the window.
+**The column under the zoom.** Every pane, the sidebar included, is laid out
+window-wide, top to bottom in pane-list order, with the rows shared evenly
+(`narrow::column`). Nobody sees the column: a zoom shows one pane. It exists
+because tmux keeps a hidden pane at its cell's size and resizes the pane it
+zooms to the whole window, so with every cell window-wide, changing which pane
+fills the window changes only heights and an agent TUI never re-wraps
+sideways for it. The column is written only when some pane's cell is narrower
+than the window (`narrow::needs_column`); the zoomed pane is listed at the
+window's size, so only the hidden panes decide.
 
-**`w`, tall list.** The strip takes every row the stage can spare, leaving the
-stage at its minimum; `w` again restores it. Wide, `w` is still §8.1's full
-width.
-
-**`z`, full screen.** `resize-pane -Z` on the stage, which also focuses it;
-tmux's `prefix z` releases it. Every hidden pane is already window-wide, so
-the zoom changes only heights, and while it holds ccmux changes no geometry
-(§1.3).
+- **The list shows whole names**: it is as wide as the window, and gets every
+  row.
+- **Nothing is stacked below the list**, and an agent gets the whole screen.
+- **No pane-border options are written.** The zoom draws no borders between
+  panes; an operator's `pane-border-status` still draws its own row.
 
 ### 13.3 When it engages
 
 ```
-narrow  ⇔  narrow_below > 0
-        ∧  window_cols < narrow_below
-        ∧  window_rows >= NARROW_MIN_ROWS          (16)
+narrow  ⇔  narrow_below > 0  ∧  window_cols < narrow_below
 ```
 
 - `--narrow-below <COLS>` defaults to 90; `0` keeps every window wide. It
@@ -6127,28 +6120,28 @@ narrow  ⇔  narrow_below > 0
   reaches only the sidebars that relaunch starts, and a running sidebar keeps
   its own until it is quit and healed back.
 - Phone portrait (about 45–60 columns) is narrow; phone landscape and desktops
-  are not. A window shorter than 16 rows cannot hold a 6-row strip and an
-  8-row stage and keeps its layout.
-- The window size is the extent of its panes (`tmux::window_extent`).
-- A zoomed window is never laid out; the mode (`App::narrow.on`) stays what it
-  was and is decided again on the first pass after the zoom ends.
+  are not. Height does not matter: one pane at a time needs no minimum.
+- The window size is the extent of its panes (`tmux::window_extent`), which a
+  zoom does not change.
 
-**The pass.** `App::lay_out_for(pass)` replaces the bare pin: narrow, it
-writes the stack (§13.6); wide, it puts back a window that was narrow, then
-pins (§1.3). It runs as tick step 7, after every verb that used to end in a
-pin, and from two terminal events:
+**The pass.** `App::lay_out_for(pass)` replaces the bare pin: narrow, it fills
+the window with its active pane (§13.6); wide, it puts back a window that was
+narrow, then pins (§1.3). It runs as tick step 7, after every verb that used
+to end in a pin, and from three terminal events:
 
 - `Event::Resize`. Resizing the window resizes the sidebar's pane, so the
   sidebar gets `SIGWINCH` and crossterm delivers the event at once:
   `App::on_resize` re-reads the panes and runs the pass when the window is
   narrow or was. A wide window that stays wide waits for the tick, so the pin
-  does not fight a border the operator is dragging. A stack the sidebar writes
-  resizes the sidebar again; a resize pass therefore never rewrites the stack
-  it last wrote, and the next tick still heals one dragged out of shape.
-- `Event::FocusLost`, narrow only (`App::on_focus_lost`): the operator left
-  the list for a pane, which takes the stage now. tmux reports a pane focus
-  change only with `focus-events on` (measured on 3.5a); without it the tick
-  stages the pane within one interval.
+  does not fight a border the operator is dragging.
+- `Event::FocusGained` and `Event::FocusLost`, narrow only
+  (`App::on_focus_change`): focus moved, and the pane that has it fills the
+  window now (§13.4). tmux reports a pane focus change only with
+  `focus-events on` (measured on 3.5a); without it the tick heals the window
+  within one interval.
+
+A verb's pass reads the panes again first while narrow: its listing can
+predate its own writes, and the zoom is decided from the listing.
 
 **One rule for every client.** Nothing is stored per device: the layout
 follows the window's current size. With `window-size latest`, typing on the
@@ -6156,194 +6149,175 @@ desktop again widens the window and brings the wide layout back. With
 `window-size smallest` the window stays narrow while the phone is attached and
 the desktop shows the narrow layout too.
 
-### 13.4 The stage and the titles
+### 13.4 Moving between the list and a session
 
-The stage is, in order (`App::stage_of`, `narrow::choose_stage`):
+**List → session.** `Enter` on a session open in the sidebar's window runs
+`select-pane -Z -t <pane>` (`tmux::zoom_to`): tmux moves an existing zoom to
+the pane and focuses it, with no frame of the column in between (measured on
+3.5a). A window with no zoom is zoomed after: `zoom_to` reads
+`#{window_zoomed_flag}` and runs `resize-pane -Z` when it is not set, so it is
+idempotent where `resize-pane -Z` alone toggles. A session that is not open is
+opened first (§13.5) and then shown the same way.
 
-1. the window's active pane, when it is a content pane: selecting a pane (a
-   tap, `prefix o`) is how the operator moves the stage;
-2. otherwise the stage kept in memory: the last one chosen, the pane `Enter`,
-   `v` or `s` just opened, or a closed stage's successor (§13.5);
-3. otherwise the tallest content pane, ties to the lowest index: the stage a
-   stack already shows, which is what a restarted sidebar picks up.
+**Session → list.** The README's `prefix e` binding (§4.1's focus-in jump)
+selects the sidebar:
 
-Panes never change places. tmux binds layout cells to panes in pane-list order
-and ignores the ids in a layout string (§1.4, verified again on 3.5a), so the
-stack lists the sidebar first and then every content pane in `pane_index`
-order; moving the stage only changes which cell is tall. A sidebar that is not
-first in its window gets no stack.
-
-**Geometry** (`narrow::strip_rows`, `narrow::stack`). For a window `W x H`
-with `c` content panes:
-
-```
-H       = strip + stage + (c - 1) + c           # c-1 collapsed rows, c separators
-strip   = min(clamp(H / 3, 6, 12), spare)       # tall list (w): spare
-spare   = H - (2c - 1) - STAGE_MIN               # STAGE_MIN = 8
-stage   = H - strip - (2c - 1)
-require   spare >= 6
+```tmux
+bind e run-shell 'sb="#{@ccmux_tab_sidebar}"; [ -n "$sb" ] && tmux set -p -t "$sb" @ccmux_jump_from "#{pane_id}" \; select-pane #{?#{@ccmux_narrow_saved},-Z,} -t "$sb" || tmux display-message "no ccmux sidebar in this window"'
 ```
 
-- The strip's first row is its border (below), so the list gets `strip - 1`
-  rows. At 48x40 with two content panes the strip is 12 rows and the stage
-  25. A strip of at most 11 list rows already drops the detail block
-  (`ui::list_viewport_rows`); the tall list can show it.
-- With no room (`spare < 6`) nothing is written, and the footer says `too many
-  panes for a narrow stack — z to zoom` once.
-- The stack is one `select-layout` string through `tmux::apply_layout`'s
-  checksum and gate (§1.4). Verified on 3.5a at 48x40: `48x40,0,0[48x12,0,0,0,
-  48x25,0,13,1,48x1,0,39,2]` gives the sidebar 48x11 at row 1, the stage
-  48x25, the collapsed pane 48x1.
-- **Compare observed state** (§1.3): `Stack::matches` holds the geometry tmux
-  shows once the stack is applied, and the pass writes only on a mismatch.
-
-**Titles.** While narrow the window has `pane-border-status top` and
-`narrow::TITLE_FORMAT`:
-
-```
-#{?#{==:#{pane_id},#{@ccmux_tab_sidebar}},,#[bold] #{?#{@ccmux_title},#{@ccmux_title},#{pane_current_command}} #[default]}
-```
-
-- The sidebar's border row stays blank: it is its window's
-  `@ccmux_tab_sidebar`. The format holds no literal pane id because tmux runs
-  a border format through `strftime` before expanding it, and a `%0` there
-  never matches (measured on 3.5a).
-- Each content pane ccmux has a session attached in gets the pane option
-  `@ccmux_title`: the row's status glyph and label (`● api/refactor`), with
-  `#` doubled, since a border draws `#[…]` in a value as a style and `##` as
-  one `#` (`%` in a value is left alone; both measured). Any other pane,
-  including one whose attach exited (`detached`), shows its command. A pass
-  writes only titles that changed since this process last wrote
-  (`tmux::set_pane_titles`, one enumeration for the R2 proof).
-- Turning the border status on takes one row from the strip only; every other
-  pane's title sits on the separator above it (measured: `48x8 → 48x7`).
+- `#{?#{@ccmux_narrow_saved},-Z,}` expands to `-Z` exactly while the window
+  holds the narrow record (§13.6; a JSON value is a true condition, measured
+  on 3.5a), so the zoom moves straight to the sidebar. Wide, it expands to
+  nothing and a plain `select-pane` releases an operator's zoom as before.
+- A binding without `-Z` still works: `select-pane` releases the zoom and
+  shows the column for a moment, and the sidebar's `FocusGained` zooms it
+  again. The sidebar's size does not change, so no `Resize` arrives; without
+  `focus-events on` the tick heals it.
+- Any other way of moving focus (`prefix o`, `prefix ;`) is healed the
+  same way: the pass zooms whichever pane is active.
 
 ### 13.5 Keys in the narrow layout
 
 | Key | Narrow behaviour |
 |---|---|
-| `Enter` | Open here: jump to the pane (§8.3), which focuses it, and stage it at once. Open in another tab: switch to it as §8.3 does; that tab's sidebar lays itself out. Not open: open below the stage, stage it, focus stays in the list |
-| `v` / `s` | As `Enter` on a session that is not open. Side by side means nothing at this width, and the picker (§8.4) never appears |
-| `n` (Pi) | The new Pi pane opens below the stage, is staged, and is focused as it is wide |
-| `x` | Close as §8.5. If it was the stage, the next content pane down takes the stage, or the one above when it was the last |
-| `w` | Tall list on/off (§13.2) |
-| `z` | Zoom the stage (§13.2). Wide: flashes `z zooms the stage in the narrow layout` and does nothing |
-| `r` | Runs the pass, which re-applies the stack, then refreshes as §8.1 |
+| `Enter` | Open here: show it (§13.4). Open in another tab: switch to it as §8.3 does; that tab's sidebar lays its own window out. Not open: open it as `v` does |
+| `v` / `s` | Open a split from `App::narrow_anchor`, stacked whatever was asked, and show it. The picker (§8.4) never appears |
+| `n` | The new pane opens as `v` does and is shown |
+| `x` | Close as §8.5. `kill-pane` releases the zoom; the pass zooms the active pane again, so the list stays on screen |
+| `w` | Flashes `the list already fills the window` |
+| `r` | Runs the pass, which re-applies the column and the zoom, then refreshes as §8.1 |
 | everything else | Unchanged |
 
-Every open in the narrow layout is `split-window -v -d` from the stage
-(`App::open_target`, which every opening verb asks for its anchor).
-tmux puts the new pane straight after the one it was split from in the pane
-list (verified on 3.5a: splitting `%1` in `%0 %1 %2` gives `%0 %1 %3 %2`), so
-it appears just below the stage. With the sidebar alone it splits the sidebar,
-which leaves the strip on top.
+**Where an open splits** (`narrow::split_anchor`): the tallest pane whose cell
+is listed and at least 3 rows tall (two 1-row panes and their separator),
+ties to the lowest index; never the zoomed pane, which is listed at the
+window's size. When no cell can be halved, the column shares the rows out
+again first (it releases the zoom) and the anchor is picked from it.
+
+**The split keeps the zoom.** The open is `split-window -v -d -Z`
+(`tmux::split`'s `keep_zoom`): measured on 3.5a, `-d -Z` keeps the window
+zoomed on the pane it shows, where a split without `-Z` releases it. Then
+`App::focus_pane` runs `zoom_to` on the new pane. The list is never replaced
+by the column, and the new pane is window-wide because its anchor was.
 
 ### 13.6 Switching between layouts
 
-**Wide → narrow** (`App::stack`):
+**Wide → narrow** (`App::full_screen`, every narrow pass):
 
 ```
-1. zoomed                            -> nothing (§13.3)
-2. a pick is up                      -> end it first (§8.4 restores its borders)
-3. the sidebar alone                 -> nothing yet
-   no room for a stack               -> nothing; flash once (§13.4)
-4. no @ccmux_narrow_saved            -> record it, then the borders (tmux::enter_narrow)
-5. @ccmux_title on every content pane that changed
-6. select-layout <stack> unless the window already shows it
+1. a pick is up                      -> end it first (§8.4 restores its borders)
+2. no @ccmux_narrow_saved            -> record it (tmux::record_narrow)
+3. the sidebar alone                 -> nothing more
+4. a listed cell narrower than the window -> select-layout <column> (releases a zoom)
+5. not zoomed                        -> zoom_to <the active pane>
 ```
 
-The record is `narrow::Saved` JSON: `#{window_layout}` and the content pane
-ids in list order from the last **tick** or resize pass that found the window
-wide, and the window-level `pane-border-status` and `pane-border-format`
-(`None` for no override). The listing that first sees the window narrow
-already shows tmux's squashed layout, so it is never what gets recorded, and a
-verb's pass records nothing because its listing can predate its own
-`select-layout`. A process with no wide pass behind it records an empty
-layout. It is written BEFORE the first border write, the record-then-write
-order of §8.4's labels, and never over an existing record: by then the
-window's border values are the narrow layout's own.
+The way in zooms the active pane, not the sidebar: a jump from another tab
+(§8.3) or a new tab (`t`) lands on its session's pane, and the list never
+takes focus on its own.
 
-**Narrow → wide** (`App::go_wide`, `tmux::leave_narrow`), on the first
-unzoomed pass that finds the window wide with a record present, whatever
-`--narrow-below` is now:
+The record is `narrow::Saved` JSON, version 2: `#{window_layout}` and the
+content pane ids in list order from the last **tick** or resize pass that
+found the window wide. The listing that first sees the window narrow already
+shows tmux's squashed layout, so it is never what gets recorded, and a verb's
+pass records nothing because its listing can predate its own `select-layout`.
+A process with no wide pass behind it records an empty layout. The record is
+never written over: once the window is narrow, its layout is the column.
+
+**Narrow → wide** (`App::go_wide`, `tmux::leave_narrow`), on the first pass
+that finds the window wide with a record present, whatever `--narrow-below`
+is now:
 
 ```
 1. layout = saved.layout              when the content panes are saved.panes, in order
           = sidebar beside one even row  otherwise (narrow::row_layout, at pinned_width)
-2. restore pane-border-status and pane-border-format (-u where there was none)
-3. select-layout <layout>
-4. unset @ccmux_title on every pane of the window
-5. unset @ccmux_narrow_saved          LAST, so a failure part-way is finished next pass
-6. pin_sidebar (§1.3)
+2. select-layout <layout>             (releases the zoom); with no layout, resize-pane -Z if zoomed
+3. unset @ccmux_narrow_saved          LAST, so a failure part-way is finished next pass
+4. pin_sidebar (§1.3)
 ```
 
-The borders go back before the layout because turning `pane-border-status`
-off gives the top row of panes a row back. An unreadable record is a future
-build's: both border overrides are dropped and the even row is used. Measured
-on 3.5a: a layout recorded at 200x50 and restored into a 200x50 window comes
-back byte for byte; restored into 180x45, tmux scales it proportionally and
-the pin puts the sidebar back.
+A wide window that is zoomed with no record is the operator's zoom (§1.3) and
+is left alone. Measured on 3.5a: a layout recorded at 200x50 and restored into
+a 200x50 window comes back byte for byte; restored into 180x45, tmux scales it
+proportionally and the pin puts the sidebar back.
 
-**Restarts and crashes.** The record and the titles are window and pane
-options, written only by that window's sidebar (§11.1), and they outlive the
+**Version 1 records.** An earlier narrow layout stacked a strip and a stage
+and wrote pane-border titles; its record (`v: 1`) also holds the window's
+`pane-border-status` and `pane-border-format` from before. A pass that finds
+one, narrow or wide, puts those two options back (`-u` where there was none),
+unsets `@ccmux_title` on every pane of the window (`tmux::untitle`), and keeps
+its layout. Narrow, it then rewrites the record as version 2. A record this
+build cannot read is a later build's: it is treated as version 1 with no
+layout and no border values, so both border overrides are dropped and the
+even row is used.
+
+**Restarts and crashes.** The record is a window option, written only by that
+window's sidebar (§11.1), and the zoom is the window's; both outlive the
 process. A sidebar that starts in a window with a record (after `R`, or a
-crash while narrow) uses it: still narrow, it carries on from step 5; wide, it
+crash while narrow) uses it: still narrow, it carries on from step 3; wide, it
 puts the window back.
 
 ### 13.7 Interactions
 
 - **§1.3 pin, §1.4 evening.** Both stand down while `narrow.on`
-  (`pin_sidebar_with`, `even_content`): a `resize-pane -x` or an even row
-  would break the stack. The launcher's own pins can still land on a narrow
-  window; the next pass re-applies the stack.
-- **§8.4 picker.** Never shown while narrow. The two share the border
-  options, and step 2 above ends a pick before the record is taken.
-- **Unread marks (§11.6).** A pane one row tall is not on screen
-  (`unread::pane_on_screen`): a collapsed pane shows one line of an agent TUI,
-  which is not having looked at the session. The stage and a zoomed pane
-  count.
+  (`pin_sidebar_with`, `even_content`): a `resize-pane -x` or a
+  `select-layout` would release the zoom. The launcher's own pins can still
+  land on a narrow window; the next pass zooms it again.
+- **§8.4 picker.** Never shown while narrow: its labels are pane borders,
+  which a zoom hides. Step 1 above ends a pick that was up when the window
+  narrowed.
+- **Unread marks (§11.6).** In a zoomed window only the zoomed pane is on
+  screen (`unread::pane_on_screen`), so a session's mark clears when its view
+  is shown and not while the list is.
 - **Tabs (§11).** Each tab's sidebar decides from its own window's size. A
   background tab is resized when a client switches to it, and its sidebar then
-  gets `Event::Resize`.
+  gets `Event::Resize`. `App::focus_pane` zooms only panes in the sidebar's
+  own window; a pane in another tab is selected and left to that tab's
+  sidebar.
 - **R1/R2.** Every write targets a validated `PaneId` in this session:
-  `select-layout -t <sidebar>`, the two border options through the helper that
-  refuses any other name (§8.4), the window record, and pane titles proven by
-  one enumeration. Nothing targets another session, and nothing uses `-a`.
+  `select-layout -t <sidebar>`, `select-pane -Z` and `resize-pane -Z` on a
+  pane proven to be in the session, `split-window` as §8.4, the window
+  record, and a version 1 record's border options and titles as before.
+  Nothing targets another session, and nothing uses `-a`.
 - **Degraded mode.** Nothing changes.
 
 ### 13.8 Rendering
 
-The strip is the sidebar drawn at full width and low height; rows, glyphs,
-group headers and the age column are unchanged. The footer's hint line is
-`NARROW_HINTS`: `⏎ view  w list  z full`, then the wide line's pairs from `x`
-on (`w back` while the tall list is on). The `?` help lists `w` as `full width
-/ tall list` and `z` as `zoom the stage (narrow)`.
+The list view is the sidebar drawn at the window's full size; rows, glyphs,
+group headers and the age column are unchanged, and the detail block has the
+rows it needs. The footer's hint line is `NARROW_HINTS`: `⏎ view`, then the
+wide line's pairs from `x` on, without `v/s`. The `?` help lists `w` as
+`toggle full width`.
 
 ### 13.9 Tests
 
-- `narrow::tests`: the threshold, `0` and the minimum height; the strip clamp
-  and its yielding to the stage; the stack keeping pane order with the stage
-  anywhere, and the geometry it expects; refusing a sidebar that is not first
-  and a window too short; the stage order; the saved layout returned byte for
-  byte only for the same panes, else the even row; a record from another
-  version unread.
-- `app::narrow::tests`: a selected pane takes the stage and keeps it while the
-  list is used; a closed stage's successor; a collapsed pane is not seen.
+- `narrow::tests`: the threshold and `0`; the column keeping pane-list order
+  with even heights, and `None` when the rows run out; `needs_column` on a
+  squashed window, a column, and a zoomed one; the split anchor skipping the
+  zoomed pane and cells too short to halve; the saved layout returned byte for
+  byte only for the same panes, else the even row; version 1 records read
+  with their borders, version 2 round-trips, a later version unread.
+- `app::narrow::tests`, against a scripted tmux window: the way in records
+  the wide layout, writes the column and zooms the active pane, and a second
+  pass writes nothing; `Enter`'s `select-pane -Z` and `prefix e`'s focus
+  bringing the list back; the anchor never the zoomed pane, with the column
+  re-shared when no cell can be halved; the way out restoring the record and a
+  version 1 record's borders and titles; an operator's zoom on a wide window
+  left alone.
 - `live_narrow_round_trip` (ignored; run by name on the `ccmux-evenfix`
-  socket): 200x50 → 48x40 stacks with titles and borders, a second resize
-  writes nothing, `v` opens below the stage with no picker, `x` hands the
-  stage down, and 48x40 → 200x50 gives the wide layout back byte for byte with
-  every narrow option gone.
+  socket): 200x50 → 48x40 zooms the list over a window-wide column, `Enter`
+  opens a session that fills the window with no picker, focusing the sidebar
+  brings the list back, `x` keeps the list on screen, and 48x40 → 200x50
+  gives the wide layout back byte for byte with the zoom and the record gone.
 
 ### 13.10 Not covered
 
 - **A different layout per device at once.** tmux keeps one geometry per
   window, and grouped sessions share windows. A phone and a desktop each
   keeping their own layout at the same time needs windows of their own.
-- **A 0-row collapsed pane.** tmux's minimum pane height is 1 (measured:
-  `resize-pane -y 0` leaves 1), so a collapsed pane costs its title and one
-  line. Hiding panes completely would mean `break-pane`, which breaks the §11
-  tab map.
+- **The list and a session on screen together.** At phone width each would
+  get too few rows to use; the list and a view are one key apart instead.
 
 ---
 
