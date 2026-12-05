@@ -30,14 +30,13 @@ fn id(s: &str) -> PaneId {
     PaneId::parse(s).expect("pane id")
 }
 
-/// A 48x40 window as tmux squashes it: the sidebar %0 first, three content
-/// panes after it. Only the extent and the pane order matter to `stack`.
+/// A 48x40 window as tmux squashes a wide one: the sidebar %0 on the left,
+/// two content panes stacked beside it.
 fn squashed() -> Vec<PaneInfo> {
     vec![
-        pane("%0", 0, 0, 48, 10, false),
-        pane("%1", 1, 11, 48, 9, false),
-        pane("%2", 2, 21, 48, 9, false),
-        pane("%3", 3, 31, 48, 9, false),
+        pane("%0", 0, 0, 28, 40, true),
+        PaneInfo { left: 29, ..pane("%1", 1, 0, 19, 20, false) },
+        PaneInfo { left: 29, ..pane("%2", 2, 21, 19, 19, false) },
     ]
 }
 
@@ -48,98 +47,87 @@ fn cells(layout: &str) -> &str {
 }
 
 #[test]
-fn the_threshold_needs_room_for_a_strip_and_a_stage() {
-    assert!(is_narrow(48, 40, 90));
-    assert!(!is_narrow(90, 40, 90), "the threshold itself is wide");
-    assert!(!is_narrow(48, 40, 0), "0 turns the layout off");
-    assert!(!is_narrow(48, NARROW_MIN_ROWS - 1, 90));
+fn the_threshold_is_the_window_width() {
+    assert!(is_narrow(48, 90));
+    assert!(!is_narrow(90, 90), "the threshold itself is wide");
+    assert!(!is_narrow(48, 0), "0 turns the layout off");
 }
 
 #[test]
-fn the_strip_is_a_third_clamped_and_gives_way_to_the_stage() {
-    assert_eq!(strip_rows(40, 2, false), Some(12), "a third of 40, capped at 12");
-    assert_eq!(strip_rows(24, 1, false), Some(8));
-    // 30 rows, 9 panes: 17 separators and collapsed rows, 8 for the stage,
-    // 5 left over is below the strip's minimum.
-    assert_eq!(strip_rows(30, 9, false), None);
-    assert_eq!(strip_rows(30, 8, false), Some(7), "the strip shrinks before the stage does");
-    assert_eq!(strip_rows(40, 2, true), Some(29), "tall: everything but the stage's minimum");
-    assert_eq!(strip_rows(40, 0, false), None, "no content pane, no stack");
-}
-
-#[test]
-fn the_stack_keeps_pane_order_and_moves_only_the_tall_cell() {
-    let panes = squashed();
-    let sb = id("%0");
-    let s = stack(&panes, &sb, &id("%1"), false).expect("fits");
-    assert_eq!(cells(&s.layout), "48x40,0,0[48x12,0,0,0,48x23,0,13,1,48x1,0,37,2,48x1,0,39,3]");
-
-    let s = stack(&panes, &sb, &id("%2"), false).expect("fits");
-    assert_eq!(cells(&s.layout), "48x40,0,0[48x12,0,0,0,48x1,0,13,1,48x23,0,15,2,48x1,0,39,3]");
-    // What tmux shows with `pane-border-status top`: the strip loses its
-    // first row to the border; every other pane's title is its separator.
-    assert_eq!(s.expected[0], (sb.clone(), 0, 1, 48, 11));
-    assert_eq!(s.expected[2], (id("%2"), 0, 15, 48, 23));
-}
-
-#[test]
-fn a_window_already_stacked_matches_and_a_squashed_one_does_not() {
-    let sb = id("%0");
-    let s = stack(&squashed(), &sb, &id("%3"), false).expect("fits");
-    assert!(!s.matches(&squashed()));
-    let shown: Vec<PaneInfo> = s.expected.iter().enumerate()
-        .map(|(i, (p, _, top, w, h))| pane(p.as_str(), i as u32, *top, *w, *h, false))
-        .collect();
-    assert!(s.matches(&shown));
-}
-
-#[test]
-fn the_stack_refuses_a_sidebar_that_is_not_first_or_a_window_too_short() {
+fn the_column_stacks_every_pane_window_wide_in_list_order() {
     let mut panes = squashed();
-    panes[0].index = 9;
-    assert_eq!(stack(&panes, &id("%0"), &id("%1"), false), None, "cells bind by list position");
+    panes.swap(0, 2);
+    let col = column(&panes).expect("fits");
+    // 40 rows less two separators, shared 13 + 13 + 12.
+    assert_eq!(cells(&col), "48x40,0,0[48x13,0,0,0,48x13,0,14,1,48x12,0,28,2]");
 
-    let panes = vec![
-        pane("%0", 0, 0, 48, 10, false),
-        pane("%1", 1, 11, 48, 2, false),
-        pane("%2", 2, 14, 48, 2, false),
+    let short = vec![pane("%0", 0, 0, 48, 1, false), pane("%1", 1, 2, 48, 1, false), pane("%2", 2, 4, 48, 0, false)];
+    assert_eq!(column(&short), None, "four rows cannot hold three panes and two separators");
+}
+
+#[test]
+fn only_a_pane_narrower_than_the_window_needs_the_column() {
+    assert!(needs_column(&squashed()));
+    let stacked = vec![pane("%0", 0, 0, 48, 13, true), pane("%1", 1, 14, 48, 13, false), pane("%2", 2, 28, 48, 12, false)];
+    assert!(!needs_column(&stacked));
+
+    // Zoomed: tmux lists the zoomed pane at the window's size and every
+    // hidden pane at its cell, so the hidden ones decide.
+    let zoomed = |mut p: Vec<PaneInfo>| {
+        p.iter_mut().for_each(|p| p.window_zoomed = true);
+        p[0] = PaneInfo { left: 0, top: 0, width: 48, height: 40, ..p[0].clone() };
+        p
+    };
+    assert!(needs_column(&zoomed(squashed())), "hidden panes still squashed");
+    assert!(!needs_column(&zoomed(stacked)));
+}
+
+#[test]
+fn a_split_halves_the_tallest_listed_cell_never_the_zoomed_pane() {
+    let mut panes = vec![
+        PaneInfo { window_zoomed: true, ..pane("%0", 0, 0, 48, 40, true) },
+        PaneInfo { window_zoomed: true, ..pane("%1", 1, 14, 48, 13, false) },
+        PaneInfo { window_zoomed: true, ..pane("%2", 2, 28, 48, 12, false) },
     ];
-    assert_eq!(stack(&panes, &id("%0"), &id("%1"), false), None, "16 rows, two panes: no room");
-}
-
-#[test]
-fn the_stage_is_the_kept_pane_then_the_active_one_then_the_tallest() {
-    let sb = id("%0");
-    let mut panes = squashed();
-    panes[3].height = 20;
-    assert_eq!(choose_stage(&panes, &sb, None), Some(id("%3")), "the tallest");
-    panes[2].active = true;
-    assert_eq!(choose_stage(&panes, &sb, None), Some(id("%2")), "the active pane");
-    assert_eq!(choose_stage(&panes, &sb, Some(&id("%1"))), Some(id("%1")), "the kept pane");
-    assert_eq!(choose_stage(&panes, &sb, Some(&id("%7"))), Some(id("%2")), "a gone pane is ignored");
-    panes[0].active = true;
-    panes[2].active = false;
-    assert_eq!(choose_stage(&panes, &sb, Some(&sb)), Some(id("%3")), "never the sidebar");
+    assert_eq!(split_anchor(&panes), Some(id("%1")), "the zoomed sidebar is listed at 40 rows, not its cell");
+    panes[1].height = 2;
+    panes[2].height = 2;
+    assert_eq!(split_anchor(&panes), None, "no listed cell can be halved");
+    let alone = vec![pane("%0", 0, 0, 48, 40, true)];
+    assert_eq!(split_anchor(&alone), Some(id("%0")), "the sidebar alone splits itself");
 }
 
 #[test]
 fn going_wide_restores_the_saved_layout_only_for_the_same_panes() {
     let sb = id("%0");
     let wide = "71f5,200x50,0,0{28x50,0,0,0,171x50,29,0,1}";
-    let saved = Saved::new(wide.into(), vec!["%1".into(), "%2".into(), "%3".into()], None, None);
-    let mut panes: Vec<PaneInfo> = squashed().into_iter().map(|mut p| { p.width = 200; p }).collect();
-    panes[3].height = 19; // 200x50
+    let saved = Saved::new(wide.into(), vec!["%1".into(), "%2".into(), "%3".into()]);
+    let mut panes = vec![
+        pane("%0", 0, 0, 200, 12, false),
+        pane("%1", 1, 13, 200, 12, false),
+        pane("%2", 2, 26, 200, 12, false),
+        pane("%3", 3, 39, 200, 11, false),
+    ];
     assert_eq!(wide_layout(&panes, &sb, 28, &saved).as_deref(), Some(wide), "byte for byte");
 
     panes.pop();
-    panes[2].height = 29;
+    panes[2].height = 24;
     let row = wide_layout(&panes, &sb, 28, &saved).expect("a row");
     assert_eq!(cells(&row), "200x50,0,0{28x50,0,0,0,85x50,29,0,1,85x50,115,0,2}");
 }
 
 #[test]
-fn a_record_from_another_version_is_not_read() {
-    let saved = Saved::new("x".into(), vec!["%1".into()], Some("off".into()), None);
+fn records_of_this_version_and_the_titled_one_are_read_others_are_not() {
+    let saved = Saved::new("x".into(), vec!["%1".into()]);
     assert_eq!(Saved::parse(&saved.to_json()), Some(saved.clone()));
-    assert_eq!(Saved::parse(&saved.to_json().replace("\"v\":1", "\"v\":2")), None);
+    assert!(!saved.titled());
+    assert!(!saved.to_json().contains("status"), "border options are never written");
+
+    let v1 = r#"{"v":1,"layout":"x","panes":["%1"],"status":"off","format":null}"#;
+    let old = Saved::parse(v1).expect("version 1 is read");
+    assert!(old.titled());
+    assert_eq!((old.layout.as_str(), old.status.as_deref(), old.format), ("x", Some("off"), None));
+
+    assert_eq!(Saved::parse(&saved.to_json().replace("\"v\":2", "\"v\":3")), None);
+    assert!(Saved::unreadable().titled(), "an unreadable record's borders are dropped");
 }

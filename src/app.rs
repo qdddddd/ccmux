@@ -588,7 +588,7 @@ pub struct App {
     /// would widen every tab's sidebar, and `R` starts it over at `None`.
     pub width_override: Option<u16>,
     /// The narrow layout (§13): its threshold, whether the window is in it,
-    /// and the stage.
+    /// and the wide layout its way in records.
     pub narrow: Narrow,
     /// The shell command that starts a sidebar, handed down by `main.rs` so
     /// `t` can give the tab it creates its own sidebar. `app` never imports
@@ -1006,7 +1006,8 @@ impl App {
         self.save_unread_now();
 
         // 7 — unconditional (§1.3); this is what heals a manual resize. The
-        //     pin while the window is wide, the stack while it is narrow (§13).
+        //     pin while the window is wide, one pane at a time while it is
+        //     narrow (§13).
         self.lay_out_for(Pass::Tick);
 
         // 8
@@ -1569,7 +1570,8 @@ impl App {
 
     /// The terminal reported focus-in. When the operator's tmux binding left
     /// `@ccmux_jump_from` on this pane (`tmux::OPT_PANE_JUMP_FROM`), put the
-    /// cursor on the row of the pane focus came from.
+    /// cursor on the row of the pane focus came from. Narrow, the list then
+    /// fills the window again (§13.4).
     pub fn on_focus_gained(&mut self) -> Action {
         if self.degraded {
             return Action::None;
@@ -1577,10 +1579,10 @@ impl App {
         let Some(me) = self.own_pane.clone() else {
             return Action::None;
         };
-        match tmux::take_jump_from(&self.tmux_session, &me) {
-            Ok(Some(from)) if self.select_pane_row(&from) => Action::Redraw,
-            _ => Action::None,
-        }
+        let moved = matches!(tmux::take_jump_from(&self.tmux_session, &me),
+            Ok(Some(from)) if self.select_pane_row(&from));
+        self.on_focus_change();
+        if moved { Action::Redraw } else { Action::None }
     }
 
     /// The tick's half of `on_focus_gained`: take a `@ccmux_jump_from` left on
@@ -2198,7 +2200,7 @@ impl App {
         let session_id = sel.session_id.clone();
         let short_id = sel.id.clone().unwrap_or_default();
         let name = sel.name.clone();
-        match tmux::split(&self.tmux_session, anchor, dir, cmd) {
+        match tmux::split(&self.tmux_session, anchor, dir, self.narrow.on, cmd) {
             Ok(pane) => {
                 let recorded = self.map.insert(
                     &pane,
@@ -2224,18 +2226,17 @@ impl App {
                 // §1.4: `v` built a row, `s` a column — even that axis, then
                 // pin. The pin is a no-op afterwards because `even_content`
                 // laid the sidebar out at the width it is about to ask for.
-                // Narrow, the new pane takes the stage instead (§13.5).
-                if self.narrow.on {
-                    self.narrow.stage = Some(pane.clone());
-                }
+                // Narrow, the new pane fills the window instead (§13.5).
+                let focus = if self.narrow.on { self.focus_pane(&pane).err() } else { None };
                 self.even_content(Some(dir.shape()), Force::No);
                 self.lay_out();
                 // `session_label`, as every other flash names a session: an
                 // unbounded name pushed `in pane N` off the default sidebar.
                 let label = session_label(sel);
-                match self.pane_index_of(&pane) {
-                    Some(i) => self.flash(format!("opened {label} in pane {i}"), MsgLevel::Info),
-                    None => self.flash(format!("opened {label}"), MsgLevel::Info),
+                match (focus, self.pane_index_of(&pane)) {
+                    (Some(e), _) => self.flash(format!("opened {label}, but focus failed: {}", tmux_msg(&e)), MsgLevel::Warn),
+                    (None, Some(i)) => self.flash(format!("opened {label} in pane {i}"), MsgLevel::Info),
+                    (None, None) => self.flash(format!("opened {label}"), MsgLevel::Info),
                 }
                 Ok(pane)
             }
@@ -2392,7 +2393,7 @@ impl App {
         };
         let was_zoomed = tmux::window_zoomed(&self.panes, &sb);
         let before = self.geometry();
-        // Narrow, `r` re-applies the stack; the layout pass also decides the
+        // Narrow, `r` re-applies the zoom; the layout pass also decides the
         // mode first, so a window that narrowed since the last tick is not
         // evened as a wide one.
         self.lay_out();
@@ -2405,7 +2406,7 @@ impl App {
             return;
         }
         match tmux::pane_width(&self.panes, &sb) {
-            Some(w) if was_zoomed => {
+            Some(w) if was_zoomed && !self.narrow.on => {
                 self.flash(format!("layout re-asserted, {w} cols — zoom released"), MsgLevel::Info)
             }
             Some(w) => self.flash(format!("layout re-asserted, {w} cols"), MsgLevel::Info),
@@ -2457,14 +2458,8 @@ impl App {
         match self.pane_of(provider, &session_id) {
             // Already open: jump rather than re-split. A UX preference, not a
             // correctness requirement — double-attach is legal (PROBE §3).
-            // Narrow, the pane jumped to is the stage at once (§13.5).
-            Some(pane) => {
-                self.jump_to_ccmux_pane(&pane);
-                if self.narrow.on {
-                    self.refresh_panes();
-                    self.lay_out();
-                }
-            }
+            // Narrow, the pane jumped to fills the window (§13.5).
+            Some(pane) => self.jump_to_ccmux_pane(&pane),
             None => self.act_open(SplitDir::Vertical),
         }
     }
@@ -2560,7 +2555,6 @@ impl App {
         }
         let killed_here = self.sidebar_window().is_some()
             && tmux::window_of(&self.panes, pane) == self.sidebar_window();
-        self.narrow_succeed(pane);
         (self.kill_pane)(&self.tmux_session, pane).map_err(KillRefused::Tmux)?;
         if self.map.get(pane).is_some() {
             self.map.remove(pane);
@@ -4218,7 +4212,7 @@ impl App {
         };
         let pane = self.split_session(&session, cmd, &anchor, dir)
             .map_err(|(text, _)| text)?;
-        if let Err(error) = tmux::select_pane(&self.tmux_session, &pane) {
+        if let Err(error) = self.focus_pane(&pane) {
             self.flash(format!("opened {name}, but focus failed: {}", tmux_msg(&error)), MsgLevel::Warn);
         }
         Ok(())
@@ -4991,7 +4985,7 @@ impl App {
     /// `pin_sidebar` re-asserts — so the layout this writes is a fixed point of
     /// the per-tick pin by construction, not by luck.
     fn even_content(&self, want: Option<tmux::ContentShape>, force: Force) {
-        // Narrow, the stack is the layout (§13.7).
+        // Narrow, one pane fills the window under a zoom (§13.7).
         if self.degraded || self.narrow.on {
             return;
         }
@@ -5059,7 +5053,7 @@ impl App {
 
     /// `pin_sidebar`, with the two gates the tick needs and `=` does not.
     fn pin_sidebar_with(&self, force: Force) {
-        // Narrow, a `resize-pane -x` would break the stack (§13.7).
+        // Narrow, a `resize-pane -x` would release the zoom (§13.7).
         if self.degraded || self.narrow.on {
             return;
         }
@@ -5197,8 +5191,9 @@ impl App {
     /// operator cannot see, so `v`/`s`/`Enter` opens Claude into a window they
     /// are not looking at.
     /// Where an open that asks for `dir` splits: `split_anchor` in `dir`, or,
-    /// in the narrow layout, below the stage whatever was asked (§13.5).
-    fn open_target(&self, dir: SplitDir) -> Option<(PaneId, SplitDir)> {
+    /// in the narrow layout, `narrow_anchor` stacked whatever was asked
+    /// (§13.5).
+    fn open_target(&mut self, dir: SplitDir) -> Option<(PaneId, SplitDir)> {
         if self.narrow.on {
             return self.narrow_anchor().map(|a| (a, SplitDir::Horizontal));
         }
@@ -5314,7 +5309,7 @@ impl App {
     fn jump_to_ccmux_pane(&mut self, pane: &PaneId) {
         let where_ = self.tab_suffix(pane);
         self.point_tab_sidebar_at(pane);
-        match tmux::select_pane(&self.tmux_session, pane) {
+        match self.focus_pane(pane) {
             Ok(()) => match self.pane_index_of(pane) {
                 Some(i) => self.flash(format!("jumped to pane {i}{where_}"), MsgLevel::Info),
                 None => self.flash(format!("jumped to pane {pane}{where_}"), MsgLevel::Info),
@@ -5495,14 +5490,10 @@ impl App {
             KeyCode::Char('R') => self.act_restart(),
             KeyCode::Char('w') => {
                 if self.narrow.on {
-                    self.act_tall_list();
+                    self.flash("the list already fills the window", MsgLevel::Info);
                 } else {
                     self.act_toggle_width();
                 }
-                Action::Redraw
-            }
-            KeyCode::Char('z') => {
-                self.act_zoom();
                 Action::Redraw
             }
             KeyCode::Char('?') => {

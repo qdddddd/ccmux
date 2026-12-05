@@ -1,6 +1,6 @@
-//! The narrow layout's wiring (SPEC §13): which layout the sidebar's window
-//! gets, which pane is the stage, and the way in and out. The geometry itself
-//! is `crate::narrow`, pure.
+//! The narrow layout's wiring (SPEC §13): one pane fills the sidebar's window
+//! at a time, the list or a session, and the way in and out. The geometry
+//! itself is `crate::narrow`, pure.
 
 use super::*;
 use crate::narrow::{self as geom, Saved};
@@ -11,45 +11,23 @@ pub struct Narrow {
     /// `--narrow-below`; 0 keeps every window wide.
     pub below: u16,
     /// What the last layout pass found: the window is narrow. Keys and the
-    /// footer read this. A zoom leaves it as it was (§13.3).
+    /// footer read this.
     pub on: bool,
-    /// `w` while narrow: the strip takes every row the stage can spare.
-    pub tall: bool,
-    /// The pane the stack shows tall. Follows the active content pane; an
-    /// open sets it to the new pane and a close to the successor.
-    pub stage: Option<PaneId>,
     /// `#{window_layout}` and the content panes in list order from the last
     /// pass that found the window wide: what the way in records. The pass
     /// that first sees the window narrow already reads tmux's squashed layout.
     wide: Option<(String, Vec<String>)>,
-    /// `@ccmux_title` values this process wrote, so a pass writes changes only.
-    titles: BTreeMap<PaneId, String>,
-    /// The last stack written from a resize, so the resize that write causes
-    /// cannot write it again (§13.3).
-    applied: Option<String>,
-    /// The last pass found no room for a stack: flashed once, not every tick.
-    misfit: bool,
 }
 
 /// Who asked for a layout pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Pass {
-    /// The tick: heal whatever is on screen, from a listing no write of this
-    /// process has followed.
+    /// The tick, a resize or a focus change: heal whatever is on screen, from
+    /// a listing no write of this process has followed.
     Tick,
     /// A verb, after its own writes: heal, but its listing can predate them
     /// (`split_session` evens after its refresh), so it records nothing.
     Verb,
-    /// `Event::Resize`: write only what this size has not had yet. Every
-    /// stack this writes resizes the sidebar again.
-    Resize,
-}
-
-/// The content panes of a WINDOW-SCOPED slice, in pane-list order.
-fn content<'a>(scoped: &'a [PaneInfo], sidebar: &PaneId) -> Vec<&'a PaneInfo> {
-    let mut panes: Vec<&PaneInfo> = scoped.iter().filter(|p| &p.id != sidebar).collect();
-    panes.sort_by_key(|p| p.index);
-    panes
 }
 
 impl App {
@@ -61,13 +39,14 @@ impl App {
     }
 
     fn wants_narrow(&self, scoped: &[PaneInfo]) -> bool {
-        let (cols, rows) = tmux::window_extent(scoped);
-        geom::is_narrow(cols, rows, self.narrow.below)
+        let (cols, _) = tmux::window_extent(scoped);
+        geom::is_narrow(cols, self.narrow.below)
     }
 
-    /// Lay the sidebar's window out for its size (§13.3): the stack while it
-    /// is narrow, §1.3's width pin while it is wide, and the switch between
-    /// them. Step 7 of `tick`, and every verb that used to end in a pin.
+    /// Lay the sidebar's window out for its size (§13.3): one pane at a time
+    /// while it is narrow, §1.3's width pin while it is wide, and the switch
+    /// between them. Step 7 of `tick`, and every verb that used to end in a
+    /// pin.
     pub(super) fn lay_out(&mut self) {
         self.lay_out_for(Pass::Verb);
     }
@@ -76,21 +55,26 @@ impl App {
         if self.degraded {
             return;
         }
+        // A verb's listing can predate its own writes, and a narrow pass
+        // decides the zoom from it: read the window again first.
+        if pass == Pass::Verb && self.narrow.on {
+            self.refresh_panes();
+        }
         let Some((sb, scoped)) = self.own_scope() else {
             return;
         };
-        // §1.3: a zoom is the operator's. The mode is decided again after it.
-        if tmux::window_zoomed(&self.panes, &sb) {
-            return;
-        }
         let record = scoped.iter().find_map(|p| p.narrow_saved.clone());
         if self.wants_narrow(&scoped) {
             self.narrow.on = true;
-            self.stack(&sb, &scoped, record.is_some(), pass);
+            self.full_screen(&sb, &scoped, record.as_deref());
             return;
         }
         self.narrow.on = false;
-        self.narrow.misfit = false;
+        // §1.3: a wide window's zoom is the operator's. A record means the
+        // zoom is the narrow layout's own, and it goes with the record.
+        if record.is_none() && tmux::window_zoomed(&self.panes, &sb) {
+            return;
+        }
         match record {
             Some(raw) => self.go_wide(&sb, &scoped, &raw),
             None if pass == Pass::Verb => {}
@@ -112,174 +96,114 @@ impl App {
         self.refresh_panes();
         let wants = self.own_scope().is_some_and(|(_, scoped)| self.wants_narrow(&scoped));
         if wants || self.narrow.on {
-            self.lay_out_for(Pass::Resize);
+            self.lay_out_for(Pass::Tick);
         }
     }
 
-    /// The terminal reported focus-out. Narrow, that is the operator leaving
-    /// the list for a pane (a tap, `prefix o`), and that pane takes the stage
-    /// now rather than on the next tick (§13.4).
-    pub fn on_focus_lost(&mut self) {
+    /// The terminal reported focus-in or focus-out. Narrow, focus moved by a
+    /// plain `select-pane` (the README's `prefix e`, `prefix o`), which
+    /// releases the zoom: the pane that has focus now fills the window at once
+    /// rather than on the next tick (§13.4).
+    pub fn on_focus_change(&mut self) {
         if self.narrow.on {
             self.on_resize();
         }
     }
 
-    /// Wide → narrow, and every narrow pass after it (§13.6).
-    fn stack(&mut self, sb: &PaneId, scoped: &[PaneInfo], recorded: bool, pass: Pass) {
-        // §8.4: the picker borrows the same border options. Its own restore
-        // runs first, so the record below holds the operator's values.
+    /// Every narrow pass (§13.6): the record on the way in, every pane
+    /// window-wide under the zoom, and the active pane zoomed.
+    fn full_screen(&mut self, sb: &PaneId, scoped: &[PaneInfo], record: Option<&str>) {
+        // §8.4: the picker's labels live on pane borders, which a zoom hides.
         if self.pick.is_some() {
             self.end_pick();
         }
-        let Some(stage) = self.stage_of(sb, scoped) else {
-            // The sidebar alone: nothing to stack yet.
-            return;
-        };
-        let Some(stack) = geom::stack(scoped, sb, &stage, self.narrow.tall) else {
-            if !std::mem::replace(&mut self.narrow.misfit, true) {
-                self.flash("too many panes for a narrow stack — z to zoom", MsgLevel::Warn);
-            }
-            return;
-        };
-        self.narrow.misfit = false;
-        if !recorded {
-            let wide = self.narrow.wide.clone().unwrap_or_default();
-            if let Err(e) = tmux::enter_narrow(&self.tmux_session, sb, wide, geom::TITLE_FORMAT) {
+        let old = record.map(|raw| Saved::parse(raw).unwrap_or_else(Saved::unreadable));
+        if old.as_ref().is_none_or(Saved::titled) {
+            let saved = match &old {
+                // An older build's record keeps its layout; a later build's
+                // has none this one can trust.
+                Some(o) => Saved::new(o.layout.clone(), o.panes.clone()),
+                None => {
+                    let (layout, panes) = self.narrow.wide.clone().unwrap_or_default();
+                    Saved::new(layout, panes)
+                }
+            };
+            if let Err(e) = tmux::record_narrow(&self.tmux_session, sb, &saved, old.as_ref()) {
                 self.flash(format!("narrow layout failed: {}", tmux_msg(&e)), MsgLevel::Warn);
                 return;
             }
         }
-        self.write_titles(sb, scoped);
-        if stack.matches(scoped) {
+        // The sidebar alone already fills its window.
+        if scoped.len() < 2 {
             return;
         }
-        if pass == Pass::Resize && self.narrow.applied.as_deref() == Some(stack.layout.as_str()) {
+        let mut zoomed = tmux::window_zoomed(scoped, sb);
+        if geom::needs_column(scoped)
+            && let Some(column) = geom::column(scoped)
+            && tmux::apply_layout(&self.tmux_session, sb, &column).is_ok()
+        {
+            // `select-layout` releases a zoom.
+            zoomed = false;
+        }
+        if zoomed {
             return;
         }
-        if tmux::apply_layout(&self.tmux_session, sb, &stack.layout).is_ok() {
-            self.narrow.applied = Some(stack.layout);
-        }
-    }
-
-    /// The stage for this pass (§13.4): the active content pane when there is
-    /// one, because selecting a pane (a tap, `prefix o`) is how the operator
-    /// moves the stage; else the one kept; else `choose_stage`'s fallback.
-    fn stage_of(&mut self, sb: &PaneId, scoped: &[PaneInfo]) -> Option<PaneId> {
-        if let Some(active) = scoped.iter().find(|p| p.active && &p.id != sb) {
-            self.narrow.stage = Some(active.id.clone());
-        }
-        let stage = geom::choose_stage(scoped, sb, self.narrow.stage.as_ref())?;
-        self.narrow.stage = Some(stage.clone());
-        Some(stage)
-    }
-
-    /// `@ccmux_title` on the window's content panes: the row's glyph and name
-    /// on a pane ccmux has a session attached in, nothing on any other (its
-    /// border shows its command). Writes only what changed since this process
-    /// last wrote; a failed write is retried on the next pass.
-    fn write_titles(&mut self, sb: &PaneId, scoped: &[PaneInfo]) {
-        let changes: Vec<(PaneId, Option<String>)> = content(scoped, sb)
-            .into_iter()
-            .map(|p| (p.id.clone(), if p.detached { None } else { self.pane_title(&p.id) }))
-            .filter(|(id, want)| self.narrow.titles.get(id) != want.as_ref())
-            .collect();
-        self.narrow.titles.retain(|id, _| scoped.iter().any(|p| &p.id == id));
-        if changes.is_empty() || tmux::set_pane_titles(&self.tmux_session, sb, &changes).is_err() {
+        let Some(active) = scoped.iter().find(|p| p.active) else {
             return;
-        }
-        for (id, title) in changes {
-            match title {
-                Some(t) => self.narrow.titles.insert(id, t),
-                None => self.narrow.titles.remove(&id),
-            };
-        }
-    }
-
-    fn pane_title(&self, pane: &PaneId) -> Option<String> {
-        let entry = self.map.get(pane)?;
-        let title = match self.sessions.iter().find(|s| s.provider == entry.provider && s.session_id == entry.session_id) {
-            Some(sess) => format!("{} {}", crate::ui::title_glyph(sess), session_label(sess)),
-            None if !entry.name.trim().is_empty() => entry.name.trim().to_owned(),
-            None => entry.short_id.clone(),
         };
-        // A border draws `#[…]` in a value as a style, and `##` as one `#`
-        // (verified on 3.5a); `%` in a value is left alone.
-        Some(title.replace('#', "##"))
+        // `zoom_to`, not a toggle: it reads the zoom again itself.
+        if let Err(e) = tmux::zoom_to(&self.tmux_session, &active.id) {
+            self.flash(format!("zoom failed: {}", tmux_msg(&e)), MsgLevel::Warn);
+        }
     }
 
     /// Narrow → wide (§13.6): the saved layout when the window still holds
-    /// the panes it held then, else the sidebar beside one even row; then the
-    /// border options back, and the pin that follows fixes the width.
+    /// the panes it held then, else the sidebar beside one even row; the zoom
+    /// goes with it, and the pin that follows fixes the width.
     fn go_wide(&mut self, sb: &PaneId, scoped: &[PaneInfo], raw: &str) {
-        // Only ccmux writes the record, so an unreadable one is a future
-        // build's: its originals are lost, and dropping both overrides falls
-        // back to the global config, as the picker's heal does.
-        let saved = Saved::parse(raw).unwrap_or_else(|| Saved::new(String::new(), Vec::new(), None, None));
+        let saved = Saved::parse(raw).unwrap_or_else(Saved::unreadable);
         let cols = self.pinned_width().unwrap_or_else(|| self.requested_width());
         let layout = geom::wide_layout(scoped, sb, cols, &saved);
-        match tmux::leave_narrow(&self.tmux_session, sb, &saved, layout.as_deref()) {
-            Ok(()) => {
-                self.narrow.titles.clear();
-                self.narrow.tall = false;
-                self.narrow.stage = None;
-                self.narrow.applied = None;
-            }
-            Err(e) => self.flash(format!("wide layout failed: {}", tmux_msg(&e)), MsgLevel::Warn),
+        if let Err(e) = tmux::leave_narrow(&self.tmux_session, sb, &saved, layout.as_deref()) {
+            self.flash(format!("wide layout failed: {}", tmux_msg(&e)), MsgLevel::Warn);
         }
     }
 
-    /// Where `Enter`, `v` and `s` split in the narrow layout (§13.5): below
-    /// the stage, which puts the new pane straight after it in pane order;
-    /// below the sidebar while it is alone.
-    pub(super) fn narrow_anchor(&self) -> Option<PaneId> {
+    /// Where `Enter`, `v`, `s` and a new pane split in the narrow layout
+    /// (§13.5): the tallest pane whose cell can be halved. When none can, the
+    /// column first shares the rows out again; that releases the zoom, which
+    /// the new pane's own zoom then replaces.
+    pub(super) fn narrow_anchor(&mut self) -> Option<PaneId> {
         let (sb, scoped) = self.own_scope()?;
-        let stage = self.narrow.stage.clone().filter(|s| scoped.iter().any(|p| &p.id == s));
-        Some(stage.unwrap_or(sb))
+        if let Some(anchor) = geom::split_anchor(&scoped) {
+            return Some(anchor);
+        }
+        if let Some(column) = geom::column(&scoped) {
+            let _ = tmux::apply_layout(&self.tmux_session, &sb, &column);
+            self.refresh_panes();
+        }
+        let (sb, scoped) = self.own_scope()?;
+        // tmux refuses a split with no room, and says so.
+        Some(geom::split_anchor(&scoped).unwrap_or(sb))
     }
 
-    /// Before `pane` closes: when it is the stage, the next content pane down
-    /// takes the stage, or the one above when it was the last.
-    pub(super) fn narrow_succeed(&mut self, pane: &PaneId) {
-        if self.narrow.stage.as_ref() != Some(pane) {
-            return;
+    /// Focus `pane`. Narrow, a pane in the sidebar's window also fills it
+    /// (§13.5); a pane in another tab is that tab's sidebar's to lay out.
+    pub(super) fn focus_pane(&self, pane: &PaneId) -> Result<(), tmux::TmuxError> {
+        let here = self.sidebar_window().is_some() && tmux::window_of(&self.panes, pane) == self.sidebar_window();
+        if self.narrow.on && here {
+            tmux::zoom_to(&self.tmux_session, pane)
+        } else {
+            tmux::select_pane(&self.tmux_session, pane)
         }
-        let Some((sb, scoped)) = self.own_scope() else {
-            return;
-        };
-        let panes = content(&scoped, &sb);
-        let next = panes.iter().position(|p| &p.id == pane).and_then(|i| {
-            panes.get(i + 1).or_else(|| i.checked_sub(1).and_then(|j| panes.get(j)))
-        });
-        self.narrow.stage = next.map(|p| p.id.clone());
     }
+}
 
-    /// `w` in the narrow layout: the tall list on or off (§13.2).
-    pub(super) fn act_tall_list(&mut self) {
-        self.narrow.tall = !self.narrow.tall;
-        self.refresh_panes();
-        self.lay_out();
-    }
-
-    /// `z` — zoom the stage, which also focuses it; tmux's `prefix z` releases
-    /// it (§13.2). The narrow layout only.
-    pub(super) fn act_zoom(&mut self) {
-        if self.degraded {
-            return;
-        }
-        if !self.narrow.on {
-            self.flash("z zooms the stage in the narrow layout", MsgLevel::Info);
-            return;
-        }
-        self.refresh_panes();
-        let Some(stage) = self.narrow_anchor().filter(|p| Some(p) != self.sidebar_pane.as_ref()) else {
-            self.flash("no pane to zoom", MsgLevel::Info);
-            return;
-        };
-        if let Err(e) = tmux::toggle_zoom(&self.tmux_session, &stage) {
-            self.flash(format!("zoom failed: {}", tmux_msg(&e)), MsgLevel::Error);
-        }
-    }
+/// The content panes of a WINDOW-SCOPED slice, in pane-list order.
+fn content<'a>(scoped: &'a [PaneInfo], sidebar: &PaneId) -> Vec<&'a PaneInfo> {
+    let mut panes: Vec<&PaneInfo> = scoped.iter().filter(|p| &p.id != sidebar).collect();
+    panes.sort_by_key(|p| p.index);
+    panes
 }
 
 #[cfg(test)]
