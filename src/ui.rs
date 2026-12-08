@@ -1093,7 +1093,7 @@ const HINTS: &[(&str, &str)] = &[
     ("t", "tab"),
     ("d/u", "hide"),
     ("C-x", "stop"),
-    ("n", "new"),
+    ("a", "new"),
     ("L", "logs"),
     ("/", "filter"),
     // LAST, deliberately. `R` is an upgrade verb pressed once after a
@@ -1112,7 +1112,7 @@ const NARROW_HINTS: &[(&str, &str)] = &[
     ("t", "tab"),
     ("d/u", "hide"),
     ("C-x", "stop"),
-    ("n", "new"),
+    ("a", "new"),
     ("L", "logs"),
     ("/", "filter"),
     ("R", "restart"),
@@ -1304,7 +1304,7 @@ const KEYS: &[(&str, &str)] = &[
     // two-second window is stated where it is actionable — the footer warning
     // that stands while it is open. `C-x` as on Codex's `C-x ×2` line below.
     ("C-x ×2", "delete + worktree"),
-    ("n", "new session"),
+    ("a", "new session"),
     ("L", "logs for this session"),
     ("d", "hide row (pane stays)"),
     ("u", "undo the last hide"),
@@ -1328,7 +1328,7 @@ const CODEX_KEYS: &[(&str, &str)] = &[
     ("x", "close pane; work stays"),
     ("", "on server"),
     ("R", "Codex panes skipped"),
-    ("n", "new Codex session"),
+    ("a", "new Codex session"),
     ("map", "records launch target"),
     ("", "/resume /new /fork"),
     ("", "change TUI, not map"),

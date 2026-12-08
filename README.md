@@ -129,10 +129,10 @@ Codex turn, including one waiting for approval. Press it again within 2 s
 to permanently delete the thread and close its ccmux panes. Idle and unloaded
 threads need no stop; the first press offers deletion directly. The second
 press checks that the thread is still idle or unloaded before deleting it.
-`L` still refuses. In the Codex section, `n` opens a new Codex session form
+`L` still refuses. In the Codex section, `a` opens a new Codex session form
 with the selected session's cwd and an empty task field. Submitting starts
 the task in the background and selects its row when it appears. Elsewhere,
-`n` creates a Claude session. `R` skips Codex panes.
+`a` creates a Claude session. `R` skips Codex panes.
 
 After `/quit` in the Codex TUI, the pane parks: Enter resumes, `s` opens a
 shell, `q` closes it. The pane map records the **launch target**.
@@ -157,7 +157,7 @@ must be available to the sidebar's tmux environment.
 Use `Enter`, `v`, `s` or `t` to resume a session in the Pi TUI. `/quit` in Pi
 parks the pane. Enter resumes its current session, `s` opens a shell, and `q`
 closes the pane. `x` closes the pane and ends its local Pi process.
-On a Pi row or the Pi group heading, press `n` to choose a working directory
+On a Pi row or the Pi group heading, press `a` to choose a working directory
 and open a new Pi session in a side-by-side split. The directory field supports
 `~`, `Tab` completion, and creating a missing directory with a second `Enter`.
 When Pi switches sessions in a ccmux pane, the row for the new session links
@@ -190,7 +190,7 @@ Use `Enter`, `v`, `s` or `t` to resume a conversation with
 detach from: the agy process in the pane is the conversation, so `x` ends it,
 together with any turn in progress, which then gets no unread mark. `/quit` parks the pane. Enter resumes the
 conversation the pane last showed, `s` opens a shell, and `q` closes the pane.
-On an agy row or the agy group heading, `n` asks for a working directory and
+On an agy row or the agy group heading, `a` asks for a working directory and
 opens a fresh agy in a side-by-side split. agy asks before it works in a
 directory it does not trust yet; ccmux leaves that prompt to you.
 
@@ -228,7 +228,7 @@ Stop and delete behavior depends on the selected provider.
 | `t` | Open in a new tab |
 | `x` | Close the session's pane. Claude and Codex work stays on the server |
 | `Ctrl-x` | Claude/Codex: stop or offer deletion. Pi: offer file deletion. agy: offer conversation deletion. Press again within 2 s to confirm |
-| `n` | Start a session for the selected provider |
+| `a` | Start a session for the selected provider |
 | `L` | Show the session's logs |
 | `d` / `u` | Hide the row from the list / undo the last hide |
 | `/` | Filter by name, cwd or short id |
@@ -250,7 +250,7 @@ it splits the active pane, or, when the sidebar itself is active, the rightmost
 other pane of its window.
 
 Inside the overlays, `j`/`k`, `Ctrl-d`/`Ctrl-u` and `g`/`G` scroll. In the
-`n` prompt, `Tab` moves between the task and cwd fields and `Enter` submits.
+`a` prompt, `Tab` moves between the task and cwd fields and `Enter` submits.
 Pasted text is never run as keys.
 
 To jump from a session's pane to the sidebar with the cursor on that
@@ -273,7 +273,7 @@ Focusing the sidebar any other way leaves the cursor alone.
 
 ## The list
 
-Claude rows list only background sessions: those started with `claude --bg` or `n`.
+Claude rows list only background sessions: those started with `claude --bg` or `a`.
 Interactive Claude sessions cannot be attached into a split, so they are left out.
 
 Groups run **Blocked**, **Working**, **Idle**, **Completed**, **Codex**, **Pi**,
@@ -386,9 +386,9 @@ The pane then waits instead of closing:
 While a pane is detached, the sidebar no longer counts it as open, and `R`
 leaves it alone. `x` still closes it.
 
-## Starting a session with `n`
+## Starting a session with `a`
 
-For Claude and Codex, `n` asks for a task and a working directory, prefilled
+For Claude and Codex, `a` asks for a task and a working directory, prefilled
 from the selected row. For Pi and agy, it asks for a working directory and
 opens the TUI. The directory field expands `~` and `Tab`-completes. If the directory
 does not exist, a second `Enter` creates it. Only one level is created, and
@@ -474,9 +474,9 @@ stall the sidebar for longer than that.
 
 ## Degraded mode
 
-`ccmux sidebar` also runs outside tmux. The list, filtering, `n`, `L`,
+`ccmux sidebar` also runs outside tmux. The list, filtering, `a`, `L`,
 `d` and `u` work, and so does `Ctrl-x` on Claude, Pi and agy rows. `Enter`, `v`, `s`, `t`,
-`x`, `R` and `Ctrl-x` on Codex rows refuse with a message, and so does `n`
+`x`, `R` and `Ctrl-x` on Codex rows refuse with a message, and so does `a`
 for a Pi or agy session, which needs a pane. `L` never applies to Pi and agy
 rows.
 

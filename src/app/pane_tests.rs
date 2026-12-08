@@ -222,7 +222,7 @@ fn with_sidebar(test: impl FnOnce(&mut App, &Rc<RefCell<Server>>)) {
 }
 
 #[test]
-fn n_in_pi_section_opens_and_maps_a_fresh_pane_in_the_chosen_directory() {
+fn a_in_pi_section_opens_and_maps_a_fresh_pane_in_the_chosen_directory() {
     for header in [false, true] {
         with_sidebar(|a, server| {
             let mut pi = row();
@@ -236,7 +236,7 @@ fn n_in_pi_section_opens_and_maps_a_fresh_pane_in_the_chosen_directory() {
                 a.selected = 0;
             }
 
-            press(a, 'n');
+            press(a, 'a');
             let current = std::env::current_dir().unwrap();
             let cwd = current.canonicalize().unwrap();
             let cwd = cwd.to_str().unwrap();
@@ -265,7 +265,7 @@ fn n_in_pi_section_opens_and_maps_a_fresh_pane_in_the_chosen_directory() {
 }
 
 #[test]
-fn n_in_agy_section_maps_a_placeholder_until_the_pane_reports_its_conversation() {
+fn a_in_agy_section_maps_a_placeholder_until_the_pane_reports_its_conversation() {
     with_sidebar(|a, server| {
         let mut agy = row();
         agy.provider = Provider::Agy;
@@ -275,7 +275,7 @@ fn n_in_agy_section_maps_a_placeholder_until_the_pane_reports_its_conversation()
         a.sessions = vec![agy.clone()];
         a.rebuild_rows();
 
-        press(a, 'n');
+        press(a, 'a');
         let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
         let cwd = cwd.to_str().unwrap();
         let prompt = a.prompt.as_mut().unwrap();
@@ -1113,7 +1113,7 @@ fn moving_from_a_claude_delete_window_to_codex_disarms_it() {
 }
 
 #[test]
-fn n_with_only_codex_rows_submits_codex_from_the_selected_directory() {
+fn a_with_only_codex_rows_submits_codex_from_the_selected_directory() {
     with_sidebar(|a, server| {
         a.sessions[0].cwd = std::env::current_dir().unwrap().to_string_lossy().into_owned();
         a.codex_start = |_, cwd, task| {
@@ -1121,7 +1121,7 @@ fn n_with_only_codex_rows_submits_codex_from_the_selected_directory() {
             assert_eq!(task, "fixture task");
             Ok(row().session_id)
         };
-        press(a, 'n');
+        press(a, 'a');
         assert_eq!(a.prompt.as_ref().unwrap().kind, PromptKind::NewCodex);
         a.on_paste("fixture task");
         key(a, KeyCode::Enter);

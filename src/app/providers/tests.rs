@@ -867,7 +867,7 @@ fn codex_navigation_filter_completed_dismiss_undo_and_new_are_local() {
     assert_eq!(a.hidden.provider_of(&r.session_id), Some(Provider::Codex));
     key(&mut a, KeyCode::Char('u'));
     assert!(a.selected_session().is_some());
-    key(&mut a, KeyCode::Char('n'));
+    key(&mut a, KeyCode::Char('a'));
     let prompt = a.prompt.as_ref().unwrap();
     assert_eq!(prompt.kind, PromptKind::NewCodex);
     assert_eq!(prompt.fields[0], r.cwd);
@@ -876,7 +876,7 @@ fn codex_navigation_filter_completed_dismiss_undo_and_new_are_local() {
 }
 
 #[test]
-fn n_in_codex_section_starts_codex_and_selects_the_new_thread() {
+fn a_in_codex_section_starts_codex_and_selects_the_new_thread() {
     for header in [false, true] {
         let mut a = configured();
         let mut target = row(1, CodexStatus::Idle);
@@ -884,7 +884,7 @@ fn n_in_codex_section_starts_codex_and_selects_the_new_thread() {
         let cwd = target.cwd.clone();
         show(&mut a, vec![target]);
         if header { a.selected = 0; }
-        key(&mut a, KeyCode::Char('n'));
+        key(&mut a, KeyCode::Char('a'));
         let prompt = a.prompt.as_mut().unwrap();
         assert_eq!(prompt.kind, PromptKind::NewCodex);
         assert_eq!(prompt.fields[0], cwd);

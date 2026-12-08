@@ -232,7 +232,7 @@ pub struct PendingDelete {
 /// session on that poll or the next.
 const JUMP_POLLS: u32 = 8;
 
-/// `n`'s cursor intent: move the selection onto the session just dispatched,
+/// `a`'s cursor intent: move the selection onto the session just dispatched,
 /// once it appears (§8.6).
 ///
 /// It has to be an intent rather than a move because the row does not exist
@@ -302,12 +302,12 @@ enum KillRefused {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PromptKind {
-    /// `n` with a working directory and task.
+    /// `a` with a working directory and task.
     NewBackground,
     NewCodex,
-    /// `n` with a working directory for an interactive Pi pane.
+    /// `a` with a working directory for an interactive Pi pane.
     NewPi,
-    /// `n` with a working directory for an interactive agy pane.
+    /// `a` with a working directory for an interactive agy pane.
     NewAgy,
 }
 
@@ -622,9 +622,9 @@ pub struct App {
     /// the repeat guard refuses every press (`protect_after_codex_disarm`),
     /// and this selects wording that does not invite another one.
     pub codex_closed_until: Option<Instant>,
-    /// `n`'s cursor intent, waiting for the dispatched session to be listed.
+    /// `a`'s cursor intent, waiting for the dispatched session to be listed.
     /// See `PendingJump`. `None` is the normal state — at most one is ever
-    /// live, and a second `n` replaces the first (the newest dispatch is the
+    /// live, and a second `a` replaces the first (the newest dispatch is the
     /// one the operator is watching for).
     pub pending_jump: Option<PendingJump>,
 
@@ -952,7 +952,7 @@ impl App {
     ///      anywhere is read, and a fresh look at a finished row leaves a
     ///      watermark seen (SPEC §11.6) — from the inventory of step 2
     ///   5. rebuild rows, re-anchor selection by selected_key
-    ///      5b. settle `n`'s pending cursor jump against the rebuilt rows —
+    ///      5b. settle `a`'s pending cursor jump against the rebuilt rows —
     ///      `tick_pending_jump`, which needs both the fresh `sessions` and the
     ///      rows the filters just decided
     ///   6. flush the map if map_dirty, the dismissed set if hidden_dirty,
@@ -994,7 +994,7 @@ impl App {
         // 5
         self.rebuild_rows();
 
-        // 5b — `n`'s cursor intent, once the rows it asks about are rebuilt.
+        // 5b — `a`'s cursor intent, once the rows it asks about are rebuilt.
         self.tick_pending_jump(polled);
 
         // 5c — a row another tab's sidebar pointed this one at.
@@ -1544,7 +1544,7 @@ impl App {
             Mode::PickPane => self.key_pick(key),
         };
         // §8.2: `Ctrl+X`'s window belongs to the list in Normal mode. Anything
-        // that leaves Normal — `/`, `n`, `?`, `L`, a `v`/`s` pick — or quits closes it, because
+        // that leaves Normal — `/`, `a`, `?`, `L`, a `v`/`s` pick — or quits closes it, because
         // the footer that carries the warning is no longer the thing on screen
         // and the operator's attention has moved with it. One place, so no
         // handler can forget. Provider crossings close either provider's arm;
@@ -2028,7 +2028,7 @@ impl App {
         }
     }
 
-    /// Drop `n`'s cursor intent because the operator just took the cursor.
+    /// Drop `a`'s cursor intent because the operator just took the cursor.
     /// Called from `key_normal`, on the keypress; see `PendingJump`.
     fn cancel_pending_jump(&mut self) {
         self.pending_jump = None;
@@ -4030,7 +4030,7 @@ impl App {
         tabs
     }
 
-    /// Submit the `n` prompt (SPEC §8.6).
+    /// Submit the `a` prompt (SPEC §8.6).
     ///
     /// The cwd field is trimmed and `~`-expanded before any check, so the path
     /// the detail block renders (`~/x`) is also a path the operator may type.
@@ -4318,7 +4318,7 @@ impl App {
         })
     }
 
-    /// NOT where `n`'s pending jump is cancelled, though it looks like the
+    /// NOT where `a`'s pending jump is cancelled, though it looks like the
     /// funnel for it. Every cursor verb goes through here only when it FOUND a
     /// row to move to: `k` on the top row and `j` on the bottom one never
     /// arrive, and those are precisely the presses a jump would surprise. The
@@ -5348,7 +5348,7 @@ impl App {
 
     fn key_normal(&mut self, key: KeyEvent) -> Action {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        // §8.6: `n`'s pending cursor jump dies here, BEFORE the verb runs, the
+        // §8.6: `a`'s pending cursor jump dies here, BEFORE the verb runs, the
         // moment the operator touches a key that is about the cursor. Before
         // the verb, because `Ctrl+X` reads the live selection: cancelling
         // afterwards would leave the very race this closes. See
@@ -5435,7 +5435,7 @@ impl App {
                 self.act_close_pane();
                 Action::Redraw
             }
-            KeyCode::Char('n') => {
+            KeyCode::Char('a') => {
                 let group = match self.rows.get(self.selected) {
                     Some(Row::Header { group, .. }) => Some(*group),
                     _ => self.selected_session().map(Session::group),
@@ -5798,7 +5798,7 @@ enum Force {
     Yes,
 }
 
-/// Does this Normal-mode key take the cursor away from `n`'s pending jump
+/// Does this Normal-mode key take the cursor away from `a`'s pending jump
 /// (§8.6)? Two populations, and the second is the one that is easy to forget:
 ///
 ///   * THE MOVES — `j` `k` `↓` `↑` `g` `G` `Tab` `S-Tab` `Ctrl-d` `Ctrl-u`
@@ -5814,7 +5814,7 @@ enum Force {
 ///     `Ctrl+X` is the sharp end: its two presses straddle a forced poll.
 ///
 /// NOT here, deliberately:
-///   * `n` — it arms the next intent itself; a second `n` replaces the first,
+///   * `a` — it arms the next intent itself; a second `a` replaces the first,
 ///     and abandoning the prompt with `Esc` must not have cost the operator a
 ///     jump they were still waiting on.
 ///   * `r` — a manual refresh is the operator ASKING for the poll that lists
@@ -7869,7 +7869,7 @@ mod tests {
     /// closes the window, and so does quitting.
     #[test]
     fn the_delete_window_does_not_survive_a_mode_change_or_q() {
-        for leave in [press('/'), press('n'), press('?'), press('q')] {
+        for leave in [press('/'), press('a'), press('?'), press('q')] {
             agents::test_spawn::reset();
             let mut a = app();
             load(&mut a, vec![bg("1c45d64f", "bt/reg-update", State::Working)]);
@@ -8000,7 +8000,7 @@ mod tests {
     fn paste_into_a_prompt_is_literal_text() {
         let mut a = app();
         load(&mut a, vec![bg("1c45d64f", "bt/reg-update", State::Working)]);
-        a.on_key(press('n'));
+        a.on_key(press('a'));
         assert_eq!(a.mode, Mode::Prompt(PromptKind::NewBackground));
         assert_eq!(a.on_paste("重构 pipeline\r\n"), Action::Redraw);
         let p = a.prompt.clone().expect("prompt");
@@ -8388,7 +8388,7 @@ mod tests {
         assert!(a.select_pane_row(&pane));
         assert_eq!(a.selected_key.as_deref(), Some("bbbbbbbb-uuid"));
         assert_eq!(a.selected_session().map(|s| s.name.as_str()), Some("two"));
-        assert_eq!(a.pending_jump, None, "the jump claims the cursor from `n`'s intent");
+        assert_eq!(a.pending_jump, None, "the jump claims the cursor from `a`'s intent");
 
         // A pane moved here from another tab keeps its entry in that tab's map.
         let moved = PaneId::parse("%31").expect("valid pane id");
@@ -9246,7 +9246,7 @@ mod tests {
     fn prompt_editing_is_char_indexed() {
         let mut a = app();
         load(&mut a, vec![bg("aaaaaaaa", "one", State::Working)]);
-        a.on_key(press('n'));
+        a.on_key(press('a'));
         assert_eq!(a.mode, Mode::Prompt(PromptKind::NewBackground));
 
         // Multi-byte input must not split a code point.
@@ -9278,7 +9278,7 @@ mod tests {
     fn empty_task_is_rejected_without_dispatching() {
         let mut a = app();
         load(&mut a, vec![bg("aaaaaaaa", "one", State::Working)]);
-        a.on_key(press('n'));
+        a.on_key(press('a'));
         // Enter with an empty task: must stay in the prompt and never reach
         // `agents::dispatch_background`.
         a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
@@ -9331,9 +9331,9 @@ mod tests {
         p
     }
 
-    /// `n`, then force the prompt's cwd field to `cwd` and type `task`.
+    /// `a`, then force the prompt's cwd field to `cwd` and type `task`.
     fn prompt_with(a: &mut App, cwd: &str, task: &str) {
-        a.on_key(press('n'));
+        a.on_key(press('a'));
         let p = a.prompt.as_mut().expect("prompt");
         p.fields[0] = cwd.to_string();
         for c in task.chars() {
@@ -9382,7 +9382,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
-    /// The common case must stay: `n`, type the task, ONE Enter — the
+    /// The common case must stay: `a`, type the task, ONE Enter — the
     /// prefilled cwd (the selected row's) is honoured with no extra keystroke.
     #[test]
     fn the_common_case_is_still_one_enter_with_the_prefilled_cwd() {
@@ -9393,7 +9393,7 @@ mod tests {
         sess.cwd = tmp.to_string_lossy().into_owned();
         load(&mut a, vec![sess]);
 
-        a.on_key(press('n'));
+        a.on_key(press('a'));
         for c in "run it".chars() {
             a.on_key(press(c));
         }
@@ -9523,7 +9523,7 @@ mod tests {
         assert!(a.prompt.as_ref().is_some_and(|p| p.pending_create.is_some()));
         a.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         assert!(a.prompt.is_none());
-        a.on_key(press('n'));
+        a.on_key(press('a'));
         assert!(a.prompt.as_ref().is_some_and(|p| p.pending_create.is_none()));
         a.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
 
@@ -9589,7 +9589,7 @@ mod tests {
         let mut a = app();
         a.home = None;
         load(&mut a, vec![bg("aaaaaaaa", "one", State::Working)]);
-        a.on_key(press('n'));
+        a.on_key(press('a'));
         a.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
         {
             let p = a.prompt.as_mut().expect("prompt");
@@ -9762,7 +9762,7 @@ mod tests {
         let mut a = app();
         a.home = None;
         load(&mut a, vec![bg("aaaaaaaa", "one", State::Working)]);
-        a.on_key(press('n'));
+        a.on_key(press('a'));
         a.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE)); // to cwd
         {
             let p = a.prompt.as_mut().expect("prompt");
@@ -9872,7 +9872,7 @@ mod tests {
         assert_eq!(a.fail_streak, 0, "the forced poll did not clear the streak");
     }
 
-    // ── §8.6: `n` moves the cursor onto the session it dispatched ───────────
+    // ── §8.6: `a` moves the cursor onto the session it dispatched ───────────
 
     /// The three rows the fixture starts with, cursor on the first.
     fn three() -> Vec<Session> {
@@ -9883,7 +9883,7 @@ mod tests {
         ]
     }
 
-    /// Those three plus the session `n` just dispatched, in `group`. It is the
+    /// Those three plus the session `a` just dispatched, in `group`. It is the
     /// NEWEST, so within its group it sorts to the top — which is exactly why
     /// its row index is not something the dispatch could have predicted.
     fn three_plus_new(state: State) -> Vec<Session> {
@@ -9894,10 +9894,10 @@ mod tests {
         all
     }
 
-    /// An app with `three()` on screen, the cursor on the first row, and `n`'s
+    /// An app with `three()` on screen, the cursor on the first row, and `a`'s
     /// cursor intent armed for a session the daemon has not listed yet.
     ///
-    /// Armed through the REAL keypath — `n`, the task text, `Enter` — against a
+    /// Armed through the REAL keypath — `a`, the task text, `Enter` — against a
     /// seam that answers the way the real CLI does.
     fn armed(fixture: &str) -> (App, std::path::PathBuf) {
         let tmp = fs_fixture(fixture);
@@ -9915,7 +9915,7 @@ mod tests {
         assert_eq!(
             a.selected_key.as_deref(),
             Some("aaaaaaaa-uuid"),
-            "`n` itself still never moves the cursor"
+            "`a` itself still never moves the cursor"
         );
         (a, tmp)
     }
@@ -9971,7 +9971,7 @@ mod tests {
         );
         assert_eq!(a.pending_jump, None, "spent once it fires");
 
-        // Still only the CURSOR: `n` opens nothing.
+        // Still only the CURSOR: `a` opens nothing.
         assert!(a.map.pane_for_session(Provider::Claude, "e44654bf-uuid").is_none(), "no pane was opened");
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -10275,10 +10275,10 @@ mod tests {
             assert!(claims_the_cursor(k), "shifted {c} claims the cursor");
         }
 
-        // `n` arms the next intent itself, `r` is the refresh that LANDS the
+        // `a` arms the next intent itself, `r` is the refresh that LANDS the
         // one already armed, `/` is a view filter that §8.6 answers with the
-        // filtered-out flash, and the rest (`a` now unbound) touch no selection.
-        for c in ['n', 'r', '/', 'a', '?', 'q', 'R', 'w'] {
+        // filtered-out flash, and the rest (`n` unbound) touch no selection.
+        for c in ['a', 'r', '/', 'n', '?', 'q', 'R', 'w'] {
             assert!(!claims_the_cursor(press(c)), "{c} does not claim the cursor");
         }
         let shifted_r = KeyEvent::new(KeyCode::Char('R'), KeyModifiers::SHIFT);
