@@ -338,7 +338,7 @@ fn the_footer_says_stop_for_both_providers() {
     assert_eq!(on_claude.selected_session().unwrap().provider, Provider::Claude);
     assert_eq!(on_codex.selected_session().unwrap().provider, Provider::Codex);
 
-    let pairs = "⏎ open  v/s split  x close  t tab  d/u hide  C-x stop  n new  L logs  / filter  R restart";
+    let pairs = "⏎ open  v/s split  x close  t tab  d/u hide  C-x stop  a new  L logs  / filter  R restart";
     assert!(rows_at(&only, 120, 24)[23].starts_with(pairs));
     assert!(rows_at(&on_codex, 120, 24)[23].starts_with(pairs));
     for w in 0..=120u16 {

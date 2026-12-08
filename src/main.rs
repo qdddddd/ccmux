@@ -1390,8 +1390,8 @@ mod tests {
         const README: &str = include_str!("../README.md");
         assert!(!README.contains("| `c` |"), "README lists a `c` keybinding");
         assert!(
-            !README.contains("`n`, `c`"),
-            "README still pairs `c` with `n` in the mode table"
+            !README.contains("`a`, `c`"),
+            "README still pairs `c` with `a` in the mode table"
         );
     }
 

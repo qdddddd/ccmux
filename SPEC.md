@@ -1267,7 +1267,7 @@ pub enum MsgLevel { Info, Warn, Error }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PromptKind {
-    /// `n` — two fields: 0 = cwd, 1 = task text. The only prompt: `c` and its
+    /// `a` — two fields: 0 = cwd, 1 = task text. The only prompt: `c` and its
     /// `NewInteractive` variant are gone (§8.7).
     NewBackground,
 }
@@ -1401,7 +1401,7 @@ impl App {
     ///      watermark seen (§11.6). AFTER the poll, so a mark minted on this
     ///      tick is judged by this tick's inventory. No tmux call.
     ///   5. rebuild rows, re-anchor selection by selected_key
-    ///      5b. tick_pending_jump: settle `n`'s cursor intent against the
+    ///      5b. tick_pending_jump: settle `a`'s cursor intent against the
     ///      rebuilt rows (§8.6). AFTER the rebuild, because it asks both
     ///      whether the session is listed and whether it has a row.
     ///   6. flush the map if map_dirty, the dismissed set if hidden_dirty,
@@ -1585,7 +1585,7 @@ the tmux last-pane of that window becomes the sidebar. As a fallback, and for
 on its own pane row in the `list-panes` inventory (`PANE_FMT` carries
 `#{@ccmux_jump_from}`) and moves the cursor the same way. A jump within the sidebar's own window
 writes nothing. The map lookup falls back to other tabs' maps for
-a pane moved into this window, and the move cancels `n`'s pending jump. A
+a pane moved into this window, and the move cancels `a`'s pending jump. A
 `drain_pending_input` that discards a `FocusGained` reports it, and its caller
 still runs `on_focus_gained`. `restore_terminal` disables the reporting again.
 
@@ -2171,7 +2171,7 @@ Claude pane.
   is worded to fit its 26 inner columns whole (`C-x ×2  delete + worktree`). A
   line with a blank key continues the entry above it and hangs under that
   entry's action. Scrolls with `j`/`k` when it overflows.
-- **Prompt (`n`)** — `Mode::Prompt`. Block titled ` new background session `.
+- **Prompt (`a`)** — `Mode::Prompt`. Block titled ` new background session `.
   One line per field, the focused field prefixed
   `> ` and carrying a reverse-video cursor cell at `prompt.cursor`; unfocused
   fields dim, and an unfocused cwd renders under `shorten_cwd` as the detail
@@ -2205,7 +2205,7 @@ Priority order — the first applicable wins:
    (Info `p.green`, Warn `p.yellow`, Error `p.red`), auto-clearing after 4 s
 4. `poll_error` present → `agents: <msg>` in `p.red` (truncated to width)
 5. otherwise → the hint line in `p.dim`, truncated from the right as needed:
-   `⏎ open  v/s split  x close  t tab  d/u hide  C-x stop  n new  ? help`
+   `⏎ open  v/s split  x close  t tab  d/u hide  C-x stop  a new  ? help`
 
 2–4 share one source (`ui::footer_message`), so the wrap of §6.8's amendment
 applies to all three: a line wider than the sidebar takes over the detail block
@@ -2290,13 +2290,14 @@ Vim-native. `KeyEventKind::Press` only. Unbound keys return `Action::None`.
 **AMENDED BY §§12.6, 12.8:** Tab/Shift-Tab include the fifth Codex group,
 skipping empty groups.
 
-**AMENDED BY §13.5:** in the narrow layout `Enter`, `v`, `s`, `n`, `x`, `w`
+**AMENDED BY §13.5:** in the narrow layout `Enter`, `v`, `s`, `a`, `x`, `w`
 and `r` behave as §13.5 says.
 
 **AMENDMENT — `a` removed.** The Completed-group toggle is gone: the
 Completed group and Codex Unloaded rows are always listed, `build_rows`
-takes no visibility flag, and `a` is unbound in Normal mode. Only `/` and
-`d` hide rows. Earlier passages that describe `a` are history.
+takes no visibility flag, and only `/` and `d` hide rows. `a` now starts
+a session (§8.6) and `n` is unbound. Passages that describe `a` as a
+toggle that hides rows are history.
 
 | Key | Action | Destructive? |
 |---|---|---|
@@ -2317,7 +2318,7 @@ takes no visibility flag, and `a` is unbound in Normal mode. Only `/` and
 | `x` | close the pane showing a session — the agent keeps running (§8.5) | no |
 | `Ctrl-x` | **stop the session**, immediately; again within 2 s **deletes** it and its worktree (§8.2) | **YES** (§8.2) |
 | `S` | deliberately unbound — pressing it does nothing, silently (stop is `Ctrl-x`, §8.2) | no |
-| `n` | dispatch a new background session with a typed task; the cursor follows it onto its row once it is listed, but it is not opened | no |
+| `a` | dispatch a new background session with a typed task; the cursor follows it onto its row once it is listed, but it is not opened | no |
 | `L` | show `claude logs` for this session (ANSI-stripped) | no |
 | `/` | enter filter mode | no |
 | `r` | force refresh **and** re-assert the layout (§1.3, §1.4) | no |
@@ -2546,7 +2547,7 @@ says so because there is no other way to learn it in time.
 two seconds passing (expired from the event-loop tick, so it closes with no key
 pressed), `Esc`, `q`/`Ctrl-c`, a second press clear of `CX_MIN_GAP` (whether
 it deleted or refused), a press inside `CX_SETTLE` (which cancels the delete),
-and any departure from `Mode::Normal` — `/`, `n`, `?`, `L`. The last is enforced
+and any departure from `Mode::Normal` — `/`, `a`, `?`, `L`. The last is enforced
 in one place, at the end of `on_key`, so no handler can forget it.
 
 #### The confirm modal
@@ -2560,7 +2561,7 @@ confirmation story now. The next verb that needs a modal builds one fresh.
 
 Every other verb is non-destructive by construction and takes no confirmation:
 `x` is proven safe (PROBE-FINDINGS §3: killing the pane leaves the agent
-running), `q` only exits the sidebar process, `n` only creates, `d` only hides
+running), `q` only exits the sidebar process, `a` only creates, `d` only hides
 and `u` puts it back.
 
 ### 8.3 `Enter` semantics
@@ -2771,7 +2772,7 @@ to a `tick_interval` after a `Ctrl+Z`, and `x` has no other reason to re-read
 tmux. The sentence is true in both cases anyway: the agent is a background one,
 daemon-owned, and closing its pane never touched it.
 
-### 8.6 `n` — dispatch a new background session
+### 8.6 `a` — dispatch a new background session
 
 `Mode::Prompt(NewBackground)`, two fields:
 
@@ -2888,9 +2889,9 @@ daemon-owned, and closing its pane never touched it.
     is the table. Two populations: every cursor move (`j` `k` `↓` `↑` `g` `G`
     `Tab` `S-Tab` `Ctrl-d` `Ctrl-u` `Ctrl-j` `Ctrl-k`), **including one that hits the end of the
     list and moves nothing**, and every verb that acts on the row under the
-    cursor (`Enter` `v` `s` `t` `x` `Ctrl-x` `L` `d` `u`). Not `n` (it arms the
-    next one), not `r` (the refresh that lands this one), not `/` or `a` (view
-    toggles, answered below). Cancelling on the resulting MOVE was wrong twice
+    cursor (`Enter` `v` `s` `t` `x` `Ctrl-x` `L` `d` `u`). Not `a` (it arms the
+    next one), not `r` (the refresh that lands this one), not `/` (a view
+    filter, answered below). Cancelling on the resulting MOVE was wrong twice
     over: `select_prev` on the top row and `select_next` on the bottom one find
     no target and never reach `set_selected`, and `Ctrl+X`'s two presses
     straddle the poll its own first press forces — a jump landing between them
@@ -2898,11 +2899,9 @@ daemon-owned, and closing its pane never touched it.
     `moved off <name> — nothing deleted`, blaming the operator for a move ccmux
     had made. A jump that yanks the selection out from under a keypress is
     worse than no jump.
-  - When `/` or `a` hides the new session there is no row to move to, and the
+  - When `/` hides the new session there is no row to move to, and the
     operator's filter is not ccmux's to clear: flash
     `dispatched <name> — filtered out` (Warn) instead, the precedent `u` set.
-    A just-dispatched session is Working, Blocked or Idle, so `a` does not hide
-    it; the flash is for `/`, and for the rare task that is already Done.
     The flash waits for a footer that can carry it: while `footer_is_covered()`
     — `/` open, an overlay up, a prompt on screen — the intent is HELD rather
     than spent, because `draw_footer` gives the line to the filter input without
@@ -3641,7 +3640,7 @@ Two shapes, both non-fatal:
   state.
 - `claude agents --json` errors or hangs → §9.1.
 
-`n` remains available with an empty list (it falls back to `$PWD`), so the
+`a` remains available with an empty list (it falls back to `$PWD`), so the
 operator can bootstrap from zero sessions.
 
 ### 9.4 A session vanishes between poll and open
@@ -3677,7 +3676,7 @@ refuses `not inside tmux — archive unavailable`.
   special case needed.
 - **`ccmux sidebar` outside tmux** (`$TMUX` unset) → **degraded mode**, not an
   error. `app.degraded = true`.
-  - Works: polling, list, grouping, `/`, `a`, `r`, `L`, `?`, `j/k/g/G/Tab`, `n`
+  - Works: polling, list, grouping, `/`, `r`, `L`, `?`, `j/k/g/G/Tab`, `a`
     (dispatch is pure `claude --bg`, no tmux involved), `Ctrl-x` (pure
     `claude stop` / `claude rm`).
   - Refuses with `flash("not inside tmux — <verb> unavailable", Warn)`:
@@ -3835,7 +3834,7 @@ blocked Codex rows keep `▲` inside their own provider group.
   and the captured id is still the one deleted.
 - A burst of `Ctrl-x` in one instant stops once and deletes nothing; a held key
   (a qualifying press followed by a repeat stream) deletes nothing.
-- The delete window does not survive `/`, `n`, `?`, `q`, `Esc`, a moved cursor,
+- The delete window does not survive `/`, `a`, `?`, `q`, `Esc`, a moved cursor,
   or two seconds passing.
 - `j`/`k` never land on a `Row::Header`; `G` on an empty list does not panic.
 
@@ -4272,7 +4271,7 @@ thread through `thread/delete` after the existing fresh idle/unloaded check,
 then closes its mapped panes through the shared provider-aware pane cleanup.
 Mapped panes no longer refuse deletion. The existing repeat/window protections
 remain. Deleted IDs are suppressed until a complete poll omits them; there is
-no unarchive action. In the Codex section, `n` captures Codex in the existing
+no unarchive action. In the Codex section, `a` captures Codex in the existing
 cwd/task form, prefills the selected cwd, and sends `thread/start` followed by
 `turn/start`. It uses server defaults and selects the returned full thread ID
 on a later poll. Other sections keep Claude creation. Start/stop RPCs have a
@@ -5193,7 +5192,7 @@ is a claim about a ccmux launch, not proof of current thread attachment.
 
 The following table is authoritative for a selected Codex row. Guards for
 unsupported session-targeted verbs precede short-ID checks, modal creation,
-and every Claude call. `n` and `R` remain global verbs.
+and every Claude call. `a` and `R` remain global verbs.
 
 | Verb | Codex behavior / exact footer text |
 |---|---|
@@ -5206,7 +5205,7 @@ and every Claude call. `n` and `R` remain global verbs.
 | `r` | existing layout refresh, pending Codex re-preparation, and forced polls for both enabled providers; a failed attempt flashes its diagnostic |
 | `Ctrl-x` | two-press guarded archive for eligible Idle/Unloaded rows, under the rules below; never stop, interrupt, or hard-delete |
 | `L` | Warn: `Codex logs unavailable in v1 — use the Codex TUI`; no log overlay or history RPC |
-| `n` | open the ordinary Claude new-background prompt (§8.6), capturing `Provider::Claude` and the sidebar's local cwd; no Codex RPC |
+| `a` | open the ordinary Claude new-background prompt (§8.6), capturing `Provider::Claude` and the sidebar's local cwd; no Codex RPC |
 | `R` | global ccmux/Claude restart under the rules below; never a Codex restart |
 | navigation, `/`, `w`, `?`, `q/Esc` | existing behavior, including Codex rows and provider-specific help |
 | `Tab` / `Shift-Tab` | cycle non-empty groups in Blocked, Working, Idle, Completed, Codex order, forward/reverse, wrapping |
@@ -5217,7 +5216,7 @@ array. Tab lands on the first visible Codex row (blocked first if present).
 Filter/dismiss can empty that group; both directions skip it as they
 already skip any other empty group. Claude-only navigation is unchanged.
 
-`n` always creates a Claude session, whatever the selection. With a Codex
+`a` always creates a Claude session, whatever the selection. With a Codex
 selection or no selection, prefill from the sidebar's local working directory
 (`std::env::current_dir()`, its local `$PWD`), retaining the existing empty
 field fallback on failure. Do not use `Thread.cwd` or seed mkdir-arming from
@@ -5550,7 +5549,7 @@ refines the contract; it does not turn unrun experiments into live findings.
   without changing its argv. The map deliberately remains a launch record.
   `/new` takes default thread settings/cwd. The materialization turn's cwd
   override did NOT change `Thread.cwd`; only model/effort persisted back.
-  Claude `n` therefore uses the sidebar's local cwd when a Codex row is
+  Claude `a` therefore uses the sidebar's local cwd when a Codex row is
   selected, rather than treating that row as a Claude creation target.
 - The old loaded-outside-listing source breakdown is **UNVERIFIED** because
   the retained `extra.py` differs from the script that emitted it. Neither
@@ -5754,7 +5753,7 @@ have these tests; existing Claude tests remain authoritative except for
 - **Verbs/wrappers:** drive keys through `on_key`; assert each remaining
   refusal and absence of RPC/subprocess/modal side effects. Test provider
   routing in the lower-level façade too. With ONLY Codex rows visible,
-  `n` opens a Claude prompt using the sidebar's local cwd; submitting it
+  `a` opens a Claude prompt using the sidebar's local cwd; submitting it
   sends no Codex ID, provider decoration, or Codex-derived cwd to dispatch.
   `Enter/v/s/t/x` retain ownership/focus rules and the seeded-map ordering.
   Snapshot the remote wrapper with hostile path/name inputs, literal command
@@ -6183,7 +6182,7 @@ bind e run-shell 'sb="#{@ccmux_tab_sidebar}"; [ -n "$sb" ] && tmux set -p -t "$s
 |---|---|
 | `Enter` | Open here: show it (§13.4). Open in another tab: switch to it as §8.3 does; that tab's sidebar lays its own window out. Not open: open it as `v` does |
 | `v` / `s` | Open a split from `App::narrow_anchor`, stacked whatever was asked, and show it. The picker (§8.4) never appears |
-| `n` | The new pane opens as `v` does and is shown |
+| `a` | The new pane opens as `v` does and is shown |
 | `x` | Close as §8.5. `kill-pane` releases the zoom; the pass zooms the active pane again, so the list stays on screen |
 | `w` | Flashes `the list already fills the window` |
 | `r` | Runs the pass, which re-applies the column and the zoom, then refreshes as §8.1 |
@@ -6406,5 +6405,5 @@ behaviour, the pin is superseded by this appendix.
 | §6.5 | The detail block renders `Status::Unknown("")` as `?`. | A `state: "done"` session renders `done`, matching `status_glyph`. The live payload omits `status` on almost every completed row. |
 | §5.5 | `PaneEntry::name` is stored verbatim. | Truncated to 80 columns, and a failed `@ccmux_map` write is flashed once and clears `map_dirty` instead of being reissued every tick. tmux rejects a `set-option` value over ~16 KB. |
 | §8.2 | A suppressed press flashes `too fast — press Ctrl+X again`. The open window's warning outranks it, so a refused second press changed nothing on screen, and the flash surfaced only once the window had lapsed, inviting a press that re-arms a Completed row or stops a running one. A press inside the settle was said not to consume the window. | A suppressed press flashes `too fast — press ignored`. While a window is open its warning becomes `too fast — Ctrl+X: delete <label> + worktree — cannot be undone` for the rest of that window. A press that cancels a settling delete says `too fast — delete cancelled` and closes the window with it, and a window that lapses after a refusal says `delete window closed — nothing deleted`. No Claude refusal names a next press. `CX_MIN_GAP` and `CX_SETTLE` are unchanged. |
-| §1.1, §6, §6.5, §6.7, §8.2, §8.6, §10.1, §10.2, §12.6 | `--width` defaults to 34 and §6 targets 30–40 columns. The id line cuts its kind word (and a Codex state) mid-word when it does not fit; the help overlay and the `n` prompt are worded for 34 columns; `CWD_FLASH_MAX` is 60. | The default is `WIDTH_DEFAULT` (28), exactly `RAIL_MIN`, so it keeps the age rail. The kind word, and `codex`, are dropped whole when they do not fit, and from 27 columns a Codex state is never cut. Every help binding and prompt hint fits the default's 26 inner columns. `CWD_FLASH_MAX` is 40, the largest measured bound that keeps the arm flash whole in the 4-row carve at 28, `[codex!]` marker included. The `d` flash for a session with an open pane fits one line at 28, and the open flashes name the session by its label. Fixed flashes of 29 to 34 columns, such as `dispatched background session` and `restarted 2 sidebars, 3 panes`, wrap to two rows at 28 through §6.8's carve. |
+| §1.1, §6, §6.5, §6.7, §8.2, §8.6, §10.1, §10.2, §12.6 | `--width` defaults to 34 and §6 targets 30–40 columns. The id line cuts its kind word (and a Codex state) mid-word when it does not fit; the help overlay and the `a` prompt are worded for 34 columns; `CWD_FLASH_MAX` is 60. | The default is `WIDTH_DEFAULT` (28), exactly `RAIL_MIN`, so it keeps the age rail. The kind word, and `codex`, are dropped whole when they do not fit, and from 27 columns a Codex state is never cut. Every help binding and prompt hint fits the default's 26 inner columns. `CWD_FLASH_MAX` is 40, the largest measured bound that keeps the arm flash whole in the 4-row carve at 28, `[codex!]` marker included. The `d` flash for a session with an open pane fits one line at 28, and the open flashes name the session by its label. Fixed flashes of 29 to 34 columns, such as `dispatched background session` and `restarted 2 sidebars, 3 panes`, wrap to two rows at 28 through §6.8's carve. |
 | §1.4, §3.2, §3.5, §5.3, §5.5, §6.8, §8.1, §8.3, §8.4, §8.6, §8.9, §8.10, §8.11, §9.1, §9.4, §9.5, §9.7, §10.2, §12.1, §12.8, §12.9, §12.10, §12.11 | `o` opens in a vertical split and `s` in a horizontal one, always beside `split_anchor()`. | `v` (vim `:vsplit`) replaces `o`, which is unbound. With two or more panes beside the sidebar in its window, `v` and `s` work like nvim-tree's window picker: every guard runs first, each candidate gets a label (`A`–`Z`, then `1`–`9`, `0`) on its border through `pane-border-status`/`pane-border-format` and the pane option `@ccmux_pick`, and the next key opens beside the labelled pane or cancels. The window-level border options are saved to `@ccmux_pick_saved` before the first write and restored exactly; a sidebar that dies mid-pick is healed by the window's next sidebar. With one candidate or none, and always for `Enter`, placement is `split_anchor()` as before. |
