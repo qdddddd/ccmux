@@ -174,22 +174,19 @@ const POLL_STEP: Duration = Duration::from_millis(20);
 /// asked leaves the daemon's own answer to that request unaffected, and if the
 /// stop did land, the next poll says so.
 ///
-/// The number is 15x the measured 0.66s, so it fires only for a `claude` that
-/// is genuinely wedged. It matters most to `R`, which issues one of these per
-/// in-scope agent with no operator between them: unbounded, one hung `claude`
-/// would freeze the whole restart pass, and the sidebar with it.
+/// This bounds the first press of `Ctrl+X`.
 pub const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Wall-clock ceiling on one `claude respawn <id>`.
 ///
 /// Bounded for the same reason `stop` is, and it is the same trade: `R` issues
-/// one of these per paneless agent with no operator between them, so an
+/// one of these per eligible agent with no operator between them, so an
 /// unbounded wait would let a single wedged `claude` freeze the restart pass
 /// and the sidebar with it. A kill here is as recoverable as a kill on `stop`
 /// — the daemon owns the restart it was asked for — but it is NOT free: this
 /// verb halts the worker and starts a new one, so a client killed mid-flight
 /// can leave the session halted. That is why the caller polls on the error
-/// path instead of guessing (`App::restart_headless_agents`).
+/// path instead of guessing (`App::verify_respawn_errors`).
 ///
 /// Same 10 s as `STOP_TIMEOUT` and for the same reason: the measured call
 /// returns as soon as the daemon has swapped the worker (it prints
@@ -407,28 +404,14 @@ pub mod test_spawn {
 /// short id; a session without one cannot be stopped, so
 /// `Session::is_attachable()` must be checked first.
 ///
-/// STOP-THEN-ATTACH IS ALSO HOW AN AGENT CHANGES VERSION, which is the second
-/// caller's whole reason for existing. The resumed worker is a genuinely NEW
-/// process, and it resolves `claude` at launch, so it comes up on whatever the
-/// CLI is now rather than the version the session was dispatched with
-/// (PROBE-FINDINGS §2, measured). `Ctrl+X` calls this to halt a session; `R`
-/// calls it to refresh one, and the pane's own `claude attach` is the resume.
-///
 /// Bounded by `STOP_TIMEOUT` — see the constant for why `delete` is not.
 pub fn stop(session: &Session) -> Result<(), AgentsError> {
     let id = claude_id(session, "stop")?;
     run_checked(&["stop", id], Some(STOP_TIMEOUT))
 }
 
-/// `claude respawn <id>` — THE RESTART THAT NEEDS NO PANE.
-///
-/// `stop` + `attach` is how a PANED agent changes version, and `attach` was
-/// the only resume ccmux had — which is why `R`'s agent scope could never be
-/// wider than the panes it was about to respawn. This is the CLI's own verb
-/// for the rest: "Restart a background session (or all of them) so it picks up
-/// the current Claude Code version" (`claude respawn --help`, 2.1.266). One
-/// call halts the worker and starts a new one, with no client and no terminal
-/// anywhere in it (PROBE-FINDINGS §2).
+/// `claude respawn <id>` replaces the worker on the current binary and
+/// disconnects its clients. `R` rebuilds managed attaches after this returns.
 ///
 /// IT TAKES THE SHORT ID — the same 8-hex `id` `stop` and `attach` take, which
 /// is the reason it replaced the `claude --bg --resume <sessionId>` pair this
@@ -883,8 +866,7 @@ fn pi_pane_cmd(path: &str, new_cwd: Option<&str>) -> String {
 ///
 /// The clear USED to sit after the `read`, on the resume path. Same effect for
 /// the operator's enter, and wrong for the other way a fresh attach reaches a
-/// latched pane: `R` respawns this command into a pane it has just stopped the
-/// agent of, and `respawn-pane -k` keeps PANE OPTIONS. So the wrapper R killed
+/// latched pane: `R` rebuilds the client after replacing the worker, and `respawn-pane -k` keeps PANE OPTIONS. So the wrapper R killed
 /// had latched the pane on its way out, the new wrapper attached perfectly
 /// well, and the pane was left permanently marked as parked — with no open
 /// marker in the sidebar and, next `R`, skipped as "the operator's shell".

@@ -719,7 +719,7 @@ enum HandoffStep {
     /// DRAW BEFORE ACTING, and this is the step that was missing.
     ///
     /// `finish_restart` blocks: one `claude agents --json` plus the
-    /// `claude stop`s, `restart::STOP_WIDTH` at a time, and up to the 80 s
+    /// `claude respawn`s, `restart::RESPAWN_WIDTH` at a time, and up to the 80 s
     /// `AGENT_BUDGET` worst case against a wedged daemon. All of it
     /// used to happen between entering the alternate screen and the first
     /// `draw`, so the pane was BLANK for the whole pass — measured at 1.5 s for
@@ -1280,7 +1280,7 @@ mod tests {
             // The ARGV is guarded where argvs are, not here: §8.11 has to be
             // able to say in prose why `--bg --resume` was dropped, while
             // `agents::the_paneless_restart_names_one_short_id_and_nothing_else`
-            // and `app::the_agent_pass_builds_only_stop_and_respawn_argvs` are
+            // and `app::the_agent_pass_builds_only_respawn_argvs` are
             // what make sure no caller can build it again.
             "agents::resume",
         ] {
@@ -1329,27 +1329,11 @@ mod tests {
         }
     }
 
-    /// SAFETY IS THE SECTION AN OPERATOR READS TO LEARN WHAT CAN HALT THEIR
-    /// WORK, so it must not carry a stale "only".
-    ///
-    /// `R` runs `claude stop` too, on every in-scope agent under Idle or
-    /// Completed. The Safety list said so in one bullet and, three lines below,
-    /// still said `Ctrl-x` was "the only verb that stops a session" — the two
-    /// bullets contradicting each other in the one place a reader is looking
-    /// for the rule. What is actually unique to `Ctrl-x` is DELETE, and the
-    /// fact that its stop is the only one that reaches a working or blocked
-    /// row; both survive the correction, and this pins them.
     #[test]
-    fn the_readme_does_not_call_ctrl_x_the_only_verb_that_stops() {
+    fn the_readme_documents_restart_and_delete_scope() {
         const README: &str = include_str!("../README.md");
-        assert!(
-            !README.contains("the only verb that stops a session"),
-            "README's Safety section still claims Ctrl-x is the only stop, but R runs `claude stop`"
-        );
-        assert!(
-            README.contains("`R` also runs `claude stop`"),
-            "README's Safety section does not disclose that R stops agents"
-        );
+        assert!(README.contains("`R` runs `claude respawn` only on idle or done agents"));
+        assert!(!README.contains("`R` also runs `claude stop`"));
         assert!(
             README.contains("the only verb that can **delete** a session"),
             "README no longer says what IS unique to Ctrl-x"

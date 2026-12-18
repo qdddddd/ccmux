@@ -1061,15 +1061,13 @@ pub fn poll() -> Result<Vec<Session>, AgentsError>;
 // ── Verbs ───────────────────────────────────────────────────────────────────
 
 /// `claude stop <id>` — DESTRUCTIVE. Callers MUST have passed §8.2's
-/// confirmation gate, EXCEPT `R`, which has its own (§8.11: a live worker, a
-/// resume lined up, and a state that is neither working nor blocked nor already
-/// stopped). `id` is the 8-hex short id; a session without one cannot be
+/// gate. `id` is the 8-hex short id. A session without one cannot be
 /// stopped, so `Session::is_attachable()` must be checked first.
 pub fn stop(id: &str) -> Result<(), AgentsError>;
 
 /// `claude respawn <id>` — DESTRUCTIVE and RECOVERABLE: halts the worker and
 /// starts a new one on the current binary, in one call, with no terminal
-/// anywhere in it. `R`'s paneless population only (§8.11); it CHECKS NOTHING
+/// anywhere in it. Both populations in `R` (§8.11); it CHECKS NOTHING
 /// itself — it un-stops a stopped session, interrupts a working one, and kills
 /// the session's attach client — so the caller's gates are the whole safety
 /// argument. `--all` is never built.
@@ -1126,7 +1124,7 @@ pub fn parse_backgrounded_id(raw: &str) -> Option<String>;
 /// so the invariant is exact: while this wrapper is running its attach, the
 /// pane is not latched — however the wrapper got there. It used to be cleared
 /// after the `read`, which is the same thing for the operator's enter and wrong
-/// for the other way a fresh attach reaches a latched pane: §8.11's `R` stops
+/// for the other way a fresh attach reaches a latched pane: §8.11's `R` respawns
 /// the agent (latching the pane as its attach exits) and then respawns THIS
 /// command into the same pane, and `respawn-pane -k` keeps pane options — so a
 /// pane holding a healthy attach was left permanently marked as parked.
@@ -3058,9 +3056,7 @@ THE IMAGE THAT COMES UP DOES THE REST — it is the proof the binary runs.
 7. main::run_sidebar, when restart::is_handoff(), in this order and no other
    (main::finish_handoff):
        flash "restarting the session…" (Info) and DRAW ONE FRAME
-           the pass below blocks for about one `claude stop` per STOP_WIDTH
-           in-scope agents and reads no input; without this the pane is
-           blank for all of it
+           the pass blocks and reads no input
        app.finish_restart():
            refresh_panes()                     fresh panes + every tab's records
 
@@ -3080,29 +3076,26 @@ THE IMAGE THAT COMES UP DOES THE REST — it is the proof the binary runs.
            PHASE 1 — the paned agents' verdicts, from ONE read.
            ids := plan.agent_ids()              # the Claude targets, deduped
            past the deadline -> all ids failed, SKIP PHASE 3
-           agents::poll()                       # ONE read, immediately before the stops
+           agents::poll()                       # ONE read, immediately before worker restarts
                Err  -> all ids failed, SKIP PHASE 3
            for id in ids:
                id absent -> failed += 1
                restart::agent_verdict(session):
                    Busy       -> busy += 1                  # Working | Blocked
                    NotRunning -> nothing at all             # state == stopped
-                   Restart    -> to_stop += session
+                   Restart    -> workers += session
 
-           PHASE 2 — the panes, unconditional on phase 1, each session's
-           after its own stop:
-           for t in plan.targets not holding a to_stop session:
-               respawn(t)                       # sidebars, busy, stopped, unreadable
-           restart::for_each_bounded(to_stop, STOP_WIDTH (6), deadline):
-               agents::stop(id)                 # in parallel; STOP_TIMEOUT (10 s) each;
-                                                # the deadline is checked as each is pulled
-                   Ok  -> owed a resume
-                   Err, or never started -> failed += 1
-               as each returns, on the sidebar's thread:
-                   respawn(t) for every target holding that session
-           respawn(t) := tmux::respawn_pane(session, t.pane, cmd | attach_pane_cmd(short_id))  [R2-gated]
-                   Ok on a Claude target -> that short_id is RESUMED
-                   Err -> failed += 1
+           PHASE 2 — rebuild clients after their worker calls return.
+           respawn every target that has no pending worker call
+           restart::for_each_bounded(workers, RESPAWN_WIDTH (6), deadline):
+               agents::respawn(session)         # RESPAWN_TIMEOUT (10 s)
+                   Ok -> restarted += 1
+                   Err -> collect session UUID for verification
+                   never started -> agents.failed += 1
+               on the sidebar thread, respawn every pane for that session
+           count tmux failures separately, regardless of worker outcome
+           verify all collected UUIDs with one poll as in phase 3
+               poll error -> mark those workers stranded and skip phase 3
 
            PHASE 3 — THE PANELESS AGENTS, last: they touch no pane. Live
            workers with NO CLIENT ANYWHERE; one call does both halves.
@@ -3125,52 +3118,21 @@ THE IMAGE THAT COMES UP DOES THE REST — it is the proof the binary runs.
                                             no worker     -> stranded += 1
                                             Err           -> stranded += 1, rest failed, stop
 
-           PHASE 4 — close the paned books, which only phase 2 can. Phase 3
-           settled its own: `claude respawn` does both halves in one call.
-           for id in stopped:                   # the PANED ids only
-               resumed  -> restarted += 1
-               not      -> stranded += 1        # halted, nothing will resume it
-
            flash restart::note(Report { sidebars+1, panes, failed, skipped, agents })  (Info)
        drain buffered input   (every key struck at the frozen pane above)
 8. event_loop draws ONE frame before its first tick, so that note is on screen
    before `claude agents --json` blocks the loop.
 ```
 
-**Five populations, five mechanisms.** This sidebar is replaced by `exec(2)`,
-which keeps the pane by construction — tmux is never told anything happened, so
-there is no geometry to restore and no layout to rebuild. The other tabs'
-sidebars are separate processes this one cannot `exec`, so they are restarted
-with `respawn-pane -k`, which keeps the pane id and the layout. The Claude panes
-are respawned the same way; the AGENT survives, because every session ccmux
-lists is a daemon-owned background one (PROBE-FINDINGS §3) and an attach client
-is disposable. The AGENTS BEHIND THOSE PANES are restarted by `claude stop <id>`,
-whose resume is that pane's own respawned `claude attach <id>`. And the LIVE
-AGENTS NOBODY HAS OPEN are restarted by `claude respawn <id>`, the CLI's own
-verb for "run the current Claude Code version", which needs no terminal at all
-— see *The agents* below.
+**Processes and scope.** `exec` replaces this sidebar. `respawn-pane -k`
+replaces other sidebars and managed Claude clients while preserving pane ids
+and layout. Claude workers run independently of their clients, so `R` calls
+`claude respawn <id>` once per eligible session to pick up the current binary.
 
-**THE AGENTS.** An agent surviving its attach client is exactly why restarting
-the client changes nothing about the version doing the work: a background worker
-is a separate, daemon-owned process, and it keeps the `claude` it was launched
-with until it dies. Measured on the author's host with 2.1.258 / 2.1.259 /
-2.1.260 installed and 2.1.260 current: of 7 live workers, 4 were on 2.1.251 and
-1 on 2.1.247. `R` closes that, and the mechanism is `stop` + `attach`
-(PROBE-FINDINGS §2) — the resumed worker is a genuinely NEW process that
-resolves `claude` at launch.
-
-*Scope, in one sentence* — **`R` restarts agents that have a LIVE WORKER, that
-ccmux can bring back, and that are neither working nor blocked nor already
-stopped.** Two populations answer "can bring back" two different ways, and they
-are disjoint by construction.
-
-*Scope: the paned agents* — `Plan::agent_ids`: exactly the panes this same
-plan is about to respawn with `claude attach <id>`, deduped by session. The
-pane's attach IS the resume. A pane parked after `Ctrl+Z` (`@ccmux_detached`) is
-out: that pane is not respawned, so nothing would re-attach its session and the
-"restart" would be a permanent stop. Liveness is not tested here and need not
-be — the pane is respawned either way, and its attach resumes the session
-whether a worker was up or not.
+*Scope: the paned agents* — `Plan::agent_ids` deduplicates the short ids of
+planned Claude attaches. A parked pane alone never qualifies its session.
+The paned pass uses the planned attach and the fleet state for eligibility.
+The paneless pass additionally requires a live worker pid.
 
 *Scope: the paneless agents* — `restart::headless_targets`: a LIVE WORKER,
 NO CLIENT ANYWHERE, and the shape the command needs (a background kind, a
@@ -3179,20 +3141,9 @@ which needs no terminal, so for the first time a session ccmux never opened can
 be brought onto the current binary instead of keeping the `claude` it was
 dispatched with for ever.
 
-**ONE VERB, NOT A STOP/RESUME PAIR.** This population was first built on
-`claude stop <id>` + `claude --bg --resume <sessionId>`, and that pair had two
-defects `respawn` does not. `--bg --resume` has a documented FORK branch —
-"starts a copy and says so when the session is already running" — which exits 0
-and prints the notice on stdout; ccmux issued it immediately after its own stop,
-inside exactly the window where the daemon still called the session running, and
-roughly one resume in twenty came back as a COPY: an extra live agent and a
-duplicated conversation, counted as a success. And two calls meant a stop could
-land with its partner never sent. `respawn` halts and restarts inside the daemon
-in one call, takes the same short id `stop` and `attach` take, and has no copy
-branch (measured: same short id, same `sessionId`, one row before and after, a
-new worker pid). `respawn --all` is never built — it would hit every dormant,
-stopped and working session at once, which is the opposite of a pass built on
-per-session gates.
+`claude respawn` preserves the short id and session UUID. `--bg --resume`
+can fork a running session, and `respawn --all` would bypass per-session
+checks. Neither is used.
 
 **IT CHECKS NOTHING ITSELF**, so §8.11's gates are load-bearing rather than
 belt-and-braces. Measured 2026-09-09 on throwaways: `claude respawn` on a
@@ -3213,11 +3164,7 @@ claude stop    name='PLFIX-A: reply with exactly the word ALPHA…'  startedAt=�
 
 The PERSISTED name is intact — the third line is the same session after a stop —
 so this is the live worker's display name, not a lost record, and it comes back
-whenever the session next stops. It is also not new and not specific to this
-population: `stop` + `attach`, the paned mechanism that has shipped since `R`
-learned about agents, does exactly the same thing. What IS new is the reach,
-which is the whole point of the paneless pass, so it is stated here and in the
-README rather than discovered.
+whenever the session next stops.
 
 ccmux cannot put the name back. There is no rename verb in the CLI, and `--name`
 alongside `--resume` does not set one — it FORKS: "background session <id> keeps
@@ -3226,7 +3173,7 @@ its own saved options, so the flags you passed started a copy as <other id>"
 conversation, which is strictly worse than a row that reads as its short id
 until it next stops.
 
-**LIVENESS IS THE WHOLE GUARD HERE.** `pid` present ⟺ a worker is running
+**Paneless liveness.** `pid` present ⟺ a worker is running
 (PROBE-FINDINGS §1); 9 of the operator's 16 rows carry `pid: null` and are
 DORMANT — finished, running nothing, old binary or otherwise. Stopping and
 resuming one does not restart it, it STARTS it, so a single `R` scoped on state
@@ -3287,8 +3234,8 @@ running ccmux produces it. `panes_fresh` and `tabs_fresh` gate the whole of
 is told the reads failed instead of being handed counts computed from a blank.
 
 *State* — `restart::agent_verdict`, the same function for both populations,
-applied at the RE-POLL rather than at enumeration, because a snapshot's state
-may report but never authorise. Three answers:
+uses one fresh read for paned sessions and a per-target recheck for paneless
+sessions.
 
 * **Restart** — a row under **Idle**, or a `done` row.
 * **Busy** — **Working** or **Blocked**: a running worker deliberately left on
@@ -3318,7 +3265,7 @@ otherwise.
 **That refusal composes with the panes, and has to.** A stopped session's attach
 is dead (`claude stop` kills its clients, PROBE-FINDINGS §2), so its pane has run
 its post-attach path and latched `@ccmux_detached` — which puts it in `skipped`,
-never in `targets`. Nothing re-attaches it, so skipping the agent stop actually
+never in `targets`. Nothing re-attaches it, so skipping the worker restart actually
 achieves something rather than being undone one phase later. Verified live: a
 working session stopped with one `Ctrl+X` parked its pane, and the `R` that
 followed neither stopped it nor respawned that pane —
@@ -3334,25 +3281,13 @@ so refusing them would report real finished sessions as `busy` and leave them on
 the old binary. The uncovered case is therefore a CLI that reports a
 HUMAN-BLOCKED session as `done`; no rule here can catch that, because such a
 build would file the row under Completed on screen too and `x`, `Ctrl+X` and
-`Tab` would all follow it there. The cost is bounded: `claude stop` on a session
-that has already finished exits 0 and changes nothing (PROBE-FINDINGS §2), and
-it is resumed straight after.
+`Tab` would all follow it there.
 
-*The race* — the state is a SNAPSHOT and `claude` has no conditional stop, so
-the window cannot be closed, only narrowed. `App::sessions` is up to a poll
-interval old and is EMPTY in the process that runs this pass (`finish_restart`
-precedes the first `tick`), and one snapshot taken at the top of the loop would
-age by ~0.66 s per session ahead of the current one if the stops ran in turn.
-So the fleet is read once, immediately before the paned stops are launched
-together: each decision rests on data about one `claude agents --json` round
-trip old (~0.15 s measured) plus its queue wait behind at most
-`ceil(N / STOP_WIDTH) - 1` earlier stops, and what remains is a session that
-goes idle -> working inside that window. It is stopped, and the
-work in flight is lost — the same exposure `Ctrl+X` has always had, one poll
-wide instead of one poll interval wide.
+*The race* — Claude has no conditional respawn. A session that starts work
+between the fleet read and the call can be interrupted. Queued sessions wait
+behind earlier calls, with up to `RESPAWN_WIDTH` calls running at once.
 
-*Failure* — one failed `claude stop`, or one failed `claude respawn`, costs
-that agent and nothing else: it is counted and the pass continues. A failed POLL
+*Failure* — a worker error does not prevent restoring any pane. A failed POLL
 ends the pass instead, because without it ccmux cannot tell working from idle
 and every later act would be a guess; a failed ENUMERATION poll skips the
 paneless pass and counts nothing, because unlike the paned one ccmux cannot
@@ -3360,37 +3295,18 @@ name a single agent it missed and a made-up number in the footer is worse than
 silence. `AGENT_BUDGET` (60 s) caps the whole pass, both populations inside it
 — the per-call bounds multiply, and the pane pass must not be lost to a wedged
 daemon. It is a START GATE: the deadline is checked before the paned read, as
-each parallel stop is pulled, and before each paneless poll+act group, and no
+each parallel respawn is pulled, and before each paneless poll+act group, and no
 call can be cut short once begun, so the true worst case is
 `AGENT_BUDGET + POLL_TIMEOUT + RESPAWN_TIMEOUT + POLL_TIMEOUT` = **80 s**, once
 per pass. In every one of those cases the panes are still respawned.
 
-**A FAILED `respawn` IS NOT A FACT ABOUT THE WORKER.** `run_bounded` SIGKILLs
-the client at `RESPAWN_TIMEOUT` while the daemon carries the restart out
-regardless, so the error alone cannot be filed. One poll settles it, on
-`has_worker` and nothing finer: a worker still there is `not restarted` (the
-agent is running and ccmux could not change it — exactly what that word
-promises), no worker is `left stopped` (the halt landed and nothing will resume
-it — the outcome that needs a human), and a row that has left the fleet is
-counted nowhere. The residual imprecision is on the safe side: a respawn that
-LANDED and lost only its report also shows a worker, so it reads as `not
-restarted` and the operator may press `R` again, which restarts an idle agent
-that was already fine. Filing a halted agent under a word that says it is
-running is the failure that strands work silently, and it is the one this
-rules out.
-
-*Counting the restarts* — a `claude stop` that returned Ok is HALF a restart.
-The resume is the other half and it can fail on its own: for a paned agent it is
-the pane's respawned `claude attach` (kill that pane before it is respawned and the
-agent is halted with nothing left to resume it). So it is not counted at the
-stop; a paned session's verdict waits for PHASE 4. A paneless one has no such
-split — `claude respawn` is both halves — and settles in the paneless pass. Running again
-either way it is `restarted`; halted with nothing to bring it back either way it
-is `stranded` — reported as `N left stopped`, its own word
-because it is the only outcome of `R` that asks the operator to do something
-(press `Enter` on the row). Rolled into `restarted` it would claim an upgrade
-for a worker that is not running; rolled into `not restarted` it would read as
-"still on the old binary", which is the one thing it is not.
+*Counting restarts* — each successful `claude respawn` counts once even if
+all of its pane commands fail. A timeout can leave the daemon processing the
+request. Verify failed calls by session UUID in one poll after restoring the
+panes, or immediately for a paneless call. A live worker counts as `not
+restarted` because the upgrade is unconfirmed. A missing row counts nowhere.
+A row without a worker or a failed verification poll counts as `left stopped`
+so the operator knows to check the session. A failed verification ends the pass.
 
 `busy` stays a claim about a RUNNING worker, in both populations — including a
 live paneless agent that is working, which `R` now wants and still refuses.
@@ -3409,29 +3325,10 @@ never saw: a buffered `Ctrl+X` arrives with `cx_last_press == None`, so the
 burst guard does not fire, and it stops whatever is on row 0 — the top of the
 Blocked group, which is the agent `R` had just refused to touch.
 
-*Ordering* — each session's stop lands before ANY of its panes is respawned.
-`claude attach` is what resumes a paned session, so `stop` then `attach`
-composes (the pane comes up holding a live session on the new binary) while
-`attach` then `stop` does not (the pane re-attaches the old worker, draws it,
-and is then halted underneath itself). Two panes may hold one session, so the
-unit is the session: all of its panes wait for its one stop. Panes owed no
-stop — sidebars, and sessions that are busy, stopped or unreadable — wait for
-nothing and are respawned first.
-
-The paned stops run in parallel, up to `STOP_WIDTH` (6) at once — each is a
-~155 MB `claude` process, so 6 caps the burst near 1 GB — and each session's
-panes come back the moment its own stop returns rather than after the slowest.
-Serial, the pass cost a poll and a stop per session (~0.8 s each) with every
-pane dead until the last; now it costs about one stop per `STOP_WIDTH`
-sessions.
-
-The paneless work runs LAST, after every pane is back: those sessions touch no
-pane and so have no ordering relationship with the respawns in either
-direction, and every second spent on them first would be a second longer that
-every paned session sat halted with no attach. Each headless halt is still
-followed AT ONCE by its own resume, in one `claude respawn`: there is no pane
-fallback for these, so if the process died between the halves nothing anywhere
-would bring that session back.
+*Ordering* — `claude respawn` disconnects existing attach clients. All panes
+of a session wait for its one call to return, then run `claude attach <id>`
+even if that call failed. Targets without pending worker calls go first.
+The paneless pass runs last so its polls cannot delay reattachment.
 
 **NOTHING IS KILLED UNTIL THE NEW IMAGE IS RUNNING.** `respawn-pane -k` has no
 undo: the pane is killed, the replacement command runs, and if that command
@@ -3521,12 +3418,8 @@ ordering above a refusal costs one flash.
 second press deletes a session and its git worktree, which has no undo. `R`
 kills attach clients, sidebars whose entire state is in tmux window options, and
 workers that are provably not working — and it puts every one of them straight
-back. The verbs it runs on an agent are the RECOVERABLE ones: `claude stop`,
-whose conversation is kept and whose pane's attach resumes it, and
-`claude respawn`, which halts and restarts a worker in one call and keeps the
-conversation likewise (PROBE-FINDINGS §2). What both of them DO cost is stated
-under *The agents*: the CLI drops a resumed session's display name and start
-time, so a restarted row reads as its own short id until it next stops. `claude rm` is `Ctrl+X`'s second press and is reachable
+back. `claude respawn` preserves the conversation but can reset the live
+worker's display name and start time (PROBE-FINDINGS §2). `claude rm` is `Ctrl+X`'s second press and is reachable
 from nowhere else. The worst an accidental `R` costs is the panes' scrollback
 and a few seconds. An arm on a recoverable verb is a tax on the common case,
 and the confirm modal it would revive was deleted outright (§8.2). `R` also
@@ -3558,9 +3451,8 @@ requires the pane to be live.
 **What the operator sees.** The new image counts what it restarts and flashes
 it: `restarted 3 sidebars, 4 panes, 2 agents (1 busy, 1 skipped)`. Successes in
 the head, exceptions in one parenthesis, and every exception has its own word —
-`N failed` (a pane that did not come back), `N not restarted` (an agent still on
-the old binary), `N left stopped` (an agent that was halted and that nothing
-came back to resume), `N busy` (an agent deliberately left alone),
+`N failed` (a pane that did not come back), `N not restarted` (an unconfirmed upgrade),
+`N left stopped` (a failed restart with no confirmed worker), `N busy` (an agent deliberately left alone),
 `N skipped` (a pane deliberately left alone), and `paneless pass skipped` (a
 whole population ccmux could not see well enough to touch — not a count,
 because nothing was attempted). Those could have shared "failed"

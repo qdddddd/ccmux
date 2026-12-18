@@ -160,43 +160,10 @@ impl Plan {
         self.unattachable + self.detached
     }
 
-    /// THE PANED AGENT SCOPE: the short ids whose AGENT this plan's own panes
-    /// will resume, in the order those panes will be respawned.
-    ///
-    /// It is derived from `targets`, and that is the whole rule: a session is
-    /// in THIS population **exactly when this same plan is about to respawn a
-    /// pane with `claude attach <id>`**. The reason is composition rather than
-    /// tidiness. Restarting an agent is `claude stop` followed by something
-    /// that resumes it; here the resume is that pane's attach, so the set that
-    /// may be stopped is the set that will be resumed, by construction.
-    ///
-    /// It is no longer the whole of `R`'s agent scope. A session with a LIVE
-    /// WORKER and no client anywhere is restarted by `headless_targets` +
-    /// `agents::respawn`, which needs no pane; the two populations are made
-    /// disjoint by `held`. What is still true, and is the invariant this
-    /// function exists for, is that nothing is STOPPED without something lined
-    /// up to resume it — the paneless population is not stopped at all, it is
-    /// handed to a verb that does both halves itself.
-    ///
-    /// That answers the two populations `plan` counts but does not target, and
-    /// neither of them moves to the headless pass — both are HELD by a live
-    /// pane, and a pane ccmux is deliberately leaving alone is still a pane:
-    ///
-    ///   * a pane parked after `Ctrl+Z` (`@ccmux_detached`) is NOT re-attached
-    ///     — the operator's shell is in it and respawning would destroy their
-    ///     work — so nothing resumes its session and it is out of scope. The
-    ///     session keeps running the old binary, which is the same trade `R`
-    ///     already makes for a busy one, and it is the trade the operator
-    ///     chose when they parked the pane.
-    ///   * a mapped pane with no `short_id` has neither an attach to rebuild
-    ///     nor an id to stop.
-    ///
-    /// DEDUPED BY SESSION, not by pane: double-attach is legal (PROBE-FINDINGS
-    /// §3) and two panes may hold the same id, but `claude stop` on a session
-    /// already stopped a moment ago is a second destructive call for one
-    /// restart, and it would be counted twice in the footer. Both panes still
-    /// re-attach; the resume just happens twice, which is exactly what
-    /// double-attach means.
+    /// One worker restart per Claude session with a planned attach, in pane
+    /// order. Parked and unattachable panes remain in `held` so the paneless
+    /// pass cannot adopt their sessions. Double-attached sessions get one
+    /// worker call before either client reconnects (PROBE-FINDINGS §3).
     pub fn agent_ids(&self) -> Vec<&str> {
         let mut seen: HashSet<&str> = HashSet::new();
         self.targets
@@ -287,10 +254,7 @@ impl Plan {
 /// belt does NOT cover, therefore, is a CLI that reports a HUMAN-BLOCKED
 /// session as `done`; nothing here can, because such a build would file that
 /// row under Completed on screen too and every other verb — `x`, `Ctrl+X`,
-/// `Tab` — would follow it there. The cost is bounded either way: `claude stop`
-/// on a session that has already finished exits 0, changes nothing and leaves
-/// `state` as it was (PROBE-FINDINGS §2, verified), and it is resumed straight
-/// after. `only_a_running_idle_or_done_row_may_be_stopped` pins every cell.
+/// `Tab` — would follow it there.
 ///
 /// The residual case is an unmodelled state with an idle-looking status: it
 /// groups as Idle and is restarted. That is deliberate — it is where every
@@ -299,9 +263,7 @@ impl Plan {
 /// `R` disagree with the heading the operator is reading.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
-    /// Bring it back onto the current binary — a running worker with nothing
-    /// in flight. Which call that is depends on the population: `claude stop`
-    /// plus the pane's own attach, or `claude respawn`.
+    /// Replace the idle worker with `claude respawn <id>`.
     Restart,
     /// Running and busy (Working or Blocked). Left on its old binary and
     /// COUNTED: the footer says `N busy`.
@@ -572,19 +534,7 @@ pub fn plan(tabs: &[TabInfo], panes: &[PaneInfo], me: Option<&PaneId>) -> Plan {
 /// behind that does not fix itself.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Agents {
-    /// The worker is running again, as a new process on the `claude` that is
-    /// installed NOW (PROBE-FINDINGS §2).
-    ///
-    /// Two mechanisms reach this one count, and the word means the same thing
-    /// for both: a paned session was stopped and its pane came back up on
-    /// `claude attach <id>`, or a paneless session's `claude respawn <id>`
-    /// returned Ok.
-    ///
-    /// Never counted at a paned session's stop. A stop is only half of a
-    /// restart; the pane's attach is the other half, and it can fail
-    /// independently, so that verdict cannot be reached until its panes have
-    /// been respawned.
-    /// See `stranded`.
+    /// Successful `claude respawn` calls. Pane failures are counted separately.
     pub restarted: usize,
     /// Deliberately left on the old binary because the row was under Working or
     /// Blocked. THE INTENDED TRADE, not a failure: a busy agent keeps its
@@ -597,48 +547,10 @@ pub struct Agents {
     /// tell the operator an agent is working when it is halted. See
     /// `Verdict::NotRunning`.
     pub busy: usize,
-    /// Everything that stopped ccmux doing the job: a `claude stop` that
-    /// errored, a state that could not be read, a paned session no longer in
-    /// the fleet, or an agent the pass ran out of budget for. All of them mean
-    /// the same thing to the operator — that agent is still on the old binary
-    /// and ccmux could not change it — so they are one number, and it is
-    /// reported rather than swallowed.
-    ///
-    /// EVERY ONE OF THESE LEFT THE AGENT RUNNING, and the word is only used
-    /// where that has been established. Nothing was stopped, so nothing needs
-    /// resuming; the trade is identical to `busy`, one cause along. That is why
-    /// a paneless `claude respawn` that ERRORED is not counted here on the
-    /// error alone: `run_bounded` SIGKILLs the client at `RESPAWN_TIMEOUT`
-    /// while the daemon carries the restart out regardless, so the error says
-    /// nothing about the worker. `App::restart_headless_agents` polls and
-    /// files the outcome by what it finds — still there and unchanged is
-    /// `failed`, halted is `stranded`, a new worker is `restarted`. It is also
-    /// why a paneless target that has left the fleet, or whose worker exited,
-    /// between the enumeration and its turn is not counted here: there is no
-    /// agent left running for the operator to be told about.
+    /// Restart skipped or unconfirmed, including errors with a live worker.
     pub failed: usize,
-    /// HALTED, AND NOTHING WILL BRING IT BACK.
-    ///
-    /// Two ways in, one meaning. A paned session was stopped and its pane never
-    /// came back up — the respawn failed, or the pane was gone by the time
-    /// its turn came. A paneless session's `claude respawn` errored and
-    /// the poll that followed found the worker gone: the daemon carried out the
-    /// halt and either did not start the new worker or could not report it, and
-    /// there is no pane that might still have covered it.
-    ///
-    /// Its own word because it is its own outcome, and the only one `R` can
-    /// produce that an operator must act on: the agent is halted, ccmux has
-    /// nothing left that will resume it, and the conversation sits there until
-    /// somebody presses `Enter` on the row or runs `claude attach <id>`. Rolled
-    /// into `restarted` it would be a plain lie — the footer would report an
-    /// upgrade for a worker that is not running — and rolled into `failed` it
-    /// would read as "still on the old binary", which is the one thing it is
-    /// not.
-    ///
-    /// From a pane it needs a respawn to fail to happen at all, which is why
-    /// it is rare rather than impossible: `tmux kill-pane` on a Claude pane in
-    /// the moment between its session's stop and its respawn reproduces it
-    /// exactly.
+    /// A respawn failed and verification found no worker or could not run.
+    /// The operator can check the session and resume it with Enter.
     pub stranded: usize,
     /// THE PANELESS PASS DID NOT RUN, because ccmux could not establish who is
     /// attached to what (`agents::attached_ids` answered `None`: no readable
@@ -960,9 +872,9 @@ pub struct Pending {
     pub exe: PathBuf,
 }
 
-/// How many `claude stop`s `R` runs at once. Each is a ~155 MB `claude`
+/// How many `claude respawn` calls `R` runs at once. Each is a ~155 MB `claude`
 /// process, so 6 caps the burst near 1 GB; raise it only with that in mind.
-pub const STOP_WIDTH: usize = 6;
+pub const RESPAWN_WIDTH: usize = 6;
 
 /// Run `f` over `items` on up to `width` threads, handing each result to
 /// `done` ON THE CALLER'S THREAD as soon as it lands, in completion order.
@@ -1018,7 +930,7 @@ where
 mod tests {
     use super::*;
 
-    /// The stops OVERLAP: four 100 ms calls on width 4 take about one call,
+    /// The calls OVERLAP: four 100 ms calls on width 4 take about one call,
     /// never more than `width` run at once, and every result is handed back
     /// exactly once on the caller's thread.
     #[test]
@@ -1278,7 +1190,7 @@ mod tests {
         let p = plan(&tabs, &panes, None);
         assert_eq!(ids(&p), vec!["%1"], "the shell is not a target");
         assert_eq!((p.claude, p.detached), (0, 1));
-        assert!(p.agent_ids().is_empty(), "and nothing would stop its agent");
+        assert!(p.agent_ids().is_empty(), "and nothing would restart its agent");
     }
 
     /// A sidebar is restarted on the marker, not on the map, so the latch — a
@@ -1334,7 +1246,7 @@ mod tests {
     /// respawn a pane with `claude attach <id>` — so the ids are the Claude
     /// targets, in target order, and nothing else. A sidebar is not a session,
     /// a pane parked after `Ctrl+Z` has no attach to resume its session, and a
-    /// mapped pane with no short id has no id to stop.
+    /// mapped pane with no short id has no id to restart.
     #[test]
     fn the_agent_scope_is_exactly_the_panes_that_will_re_attach() {
         let panes = vec![
@@ -1355,8 +1267,8 @@ mod tests {
         assert_eq!(p.unattachable, 1);
     }
 
-    /// One session in two panes is one stop. Both panes still re-attach —
-    /// double-attach is legal (PROBE-FINDINGS §3) — but a second `claude stop`
+    /// One session in two panes is one worker restart. Both panes still re-attach —
+    /// double-attach is legal (PROBE-FINDINGS §3) — but a second `claude respawn`
     /// for the same restart is a second destructive call and a double count.
     #[test]
     fn a_session_named_by_two_panes_yields_one_agent() {
@@ -1369,7 +1281,7 @@ mod tests {
         let p = plan(&tabs, &panes, None);
 
         assert_eq!(p.claude, 2, "both panes are respawned");
-        assert_eq!(p.agent_ids(), vec!["aaaaaaaa"], "one session, one stop");
+        assert_eq!(p.agent_ids(), vec!["aaaaaaaa"], "one session, one worker restart");
     }
 
     /// THE STATE RULE, across the whole state x status matrix — every state
@@ -1396,7 +1308,7 @@ mod tests {
     /// out of the `busy` count, and pinning it here is what stops the prose
     /// above quietly overstating the belt again.
     #[test]
-    fn only_a_running_idle_or_done_row_may_be_stopped() {
+    fn only_a_running_idle_or_done_row_may_be_restarted() {
         let cases: &[(Option<State>, Status, Verdict)] = &[
             (Some(State::Done), Status::Idle, Verdict::Restart),
             (Some(State::Done), Status::Busy, Verdict::Restart),
@@ -1613,7 +1525,7 @@ mod tests {
         assert!(targets_of(&[s.clone()]).is_empty());
 
         // And a background row that somehow lost its short id, which would
-        // otherwise build `claude stop ''`.
+        // otherwise build `claude respawn ''`.
         let mut blank = live(sess("aaaaaaaa", Some(State::Done), Status::Idle));
         blank.id = Some(String::new());
         assert!(targets_of(&[blank]).is_empty());
@@ -1819,10 +1731,7 @@ mod tests {
             }),
             "restarted 1 sidebar, 1 pane, 0 agents (1 busy)"
         );
-        // THE ONE THAT ASKS FOR SOMETHING: an agent stopped whose pane never
-        // came back. It is neither a restart nor a stale binary, and saying so
-        // is the difference between "press Enter on that row" and "nothing to
-        // do here".
+        // Pane failures and halted workers are separate outcomes.
         assert_eq!(
             note(&Report {
                 sidebars: 1,

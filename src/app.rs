@@ -31,42 +31,10 @@ use crate::tmux::{
 
 /// Ceiling on `R`'s WHOLE agent pass, across every session in scope.
 ///
-/// `agents::POLL_TIMEOUT` and `agents::STOP_TIMEOUT` bound one call each; this
-/// bounds the sum, and it is the bound that actually matters, because the
-/// per-call bounds MULTIPLY: stops run `restart::STOP_WIDTH` at a time, so a
-/// large fleet against a wedged `claude` is several rounds of stop timeouts,
-/// and the paneless pass is serial on top — minutes of a sidebar that accepts
-/// no keys. Sixty seconds is far above the cost of any fleet observed in a
-/// ccmux session, so it never fires in ordinary use; when it does,
-/// the remaining agents are counted as not restarted and THE PANES STILL GET
-/// RESPAWNED, because the pane pass is what `R` was always for and it must not
-/// be lost to a wedged daemon.
-///
-/// ONE BUDGET FOR BOTH SUB-PASSES — the paned agents and the paneless ones.
-/// Splitting it would let a long paned pass starve the half that has no pane
-/// behind it, which is the half whose restart nothing else would ever make.
-///
-/// IT IS A START GATE, NOT A STOPWATCH, and the arithmetic is stated because
-/// it was once stated wrong. The deadline is checked before the paned read,
-/// as each parallel stop is pulled, and before each paneless poll+act group,
-/// and no call can be cut short once it has begun — `run_bounded` owns
-/// their timeouts and takes no remaining-budget argument. So an agent whose
-/// turn comes a millisecond before the deadline still gets its full
-/// `STOP_TIMEOUT` (10 s) for a paned one, or `POLL_TIMEOUT` (5 s) and then
-/// `RESPAWN_TIMEOUT` (10 s) plus the verifying `POLL_TIMEOUT` (5 s) for a
-/// paneless one. The true worst case is therefore
-///
-///   AGENT_BUDGET + POLL_TIMEOUT + RESPAWN_TIMEOUT + POLL_TIMEOUT = 80 s
-///
-/// not 60. Tightening that to 60 would mean cancelling a `claude stop` in
-/// flight, which is not a thing a caller can do and not a thing worth wanting:
-/// the stop is the destructive half, and abandoning it mid-call would leave
-/// exactly the ambiguity `Agents::stranded` exists to name. Abandoning a
-/// paneless RESPAWN mid-call is worse still — that is the ambiguity actually
-/// happening, and the verifying poll is what settles it. The 20 s of overshoot
-/// is bounded, once per pass, and — since the
-/// frame now comes first (`main::run_sidebar`) — spent on a drawn sidebar
-/// whose buffered keys are discarded rather than on a blank one.
+/// One start deadline covers both passes. Paned calls run up to
+/// `restart::RESPAWN_WIDTH` at once and share a verification poll on error.
+/// A paneless target can still take a poll, a respawn and a verification
+/// poll (5 + 10 + 5 seconds) after admission. Pane restoration always runs.
 const AGENT_BUDGET: Duration = Duration::from_secs(60);
 
 /// How long a flashed footer message stays up (SPEC §6.8 item 2).
@@ -745,30 +713,14 @@ pub struct App {
     /// Seam for `agents::poll`, shared by the tick and `R`'s agent pass.
     ///
     /// It is a seam for the same reason `respawn` is: the pass decides WHICH
-    /// live agents to stop, and a hermetic test of that decision must be able
+    /// live agents to restart, and a hermetic test of that decision must be able
     /// to script the fleet — including a fleet that CHANGES between two reads,
     /// which is the race the reads before each act exist to narrow and cannot
     /// be staged any other way.
     pub agents_poll: fn() -> Result<model::Payload, AgentsError>,
 
-    /// Seam for `agents::stop`, for `R`'s agent pass. `Ctrl+X` calls
-    /// `agents::stop` directly; this exists so an `R` test can record the ORDER
-    /// of the stops against the respawns, which is the ordering property the
-    /// whole feature rests on and which two separate recorders cannot show.
-    ///
-    /// `agents::stop` is already hermetic under `cfg(test)` — its process
-    /// boundary routes to `test_spawn::intercept` — so a test stub that calls
-    /// through it spawns nothing while still proving the argv.
-    pub agents_stop: fn(&Session) -> Result<(), AgentsError>,
-
-    /// Seam for `agents::respawn`, `R`'s restart for an agent with no client.
-    ///
-    /// It exists for the same two reasons `agents_stop` does, and one more
-    /// that is specific to it: this is the only restart ccmux has that is not
-    /// a pane, so a test of what a FAILED one is counted as — `not restarted`
-    /// when the worker is still there, `left stopped` when the daemon halted
-    /// it anyway — can only be written against one recorder that sees the verb
-    /// and the polls around it on one timeline.
+    /// Both passes use `claude respawn`. Tests record it alongside fleet
+    /// reads and pane reattachments to check ordering and error handling.
     pub agents_respawn: fn(&Session) -> Result<(), AgentsError>,
 
     /// Seam for `agents::attached_ids`, the machine-wide "who has a client"
@@ -784,9 +736,9 @@ pub struct App {
     /// `AGENT_BUDGET`, as a field so a test can set it to zero and prove the
     /// pane pass survives an exhausted budget without sleeping for a minute.
     pub agent_budget: Duration,
-    /// `restart::STOP_WIDTH`, as a field so the `R` tests can run the stops
-    /// inline (1), where their `thread_local!` recorders can see them.
-    pub stop_width: usize,
+    /// `restart::RESPAWN_WIDTH`, set to 1 in tests so the thread-local
+    /// recorders see both the worker and pane calls.
+    pub respawn_width: usize,
 }
 
 impl App {
@@ -900,11 +852,10 @@ impl App {
             probe: restart::probe,
             dispatch: agents::dispatch_background,
             agents_poll: agents::poll,
-            agents_stop: agents::stop,
             agents_respawn: agents::respawn,
             agents_attached: agents::attached_ids,
             agent_budget: AGENT_BUDGET,
-            stop_width: restart::STOP_WIDTH,
+            respawn_width: restart::RESPAWN_WIDTH,
         }
     }
 
@@ -3468,10 +3419,8 @@ impl App {
     /// deletes a session and its git worktree; there is no undo for that.
     /// `R` kills only attach clients, sidebars whose entire state is in tmux
     /// window options, and — since the agent pass — workers that are provably
-    /// not working, and it puts every one of them straight back. `claude stop`
-    /// is the RECOVERABLE verb: the conversation is kept and the attach resumes
-    /// it (PROBE-FINDINGS §2), which is what makes an unconfirmed `R` still the
-    /// right call. The worst an accidental one costs is the panes' scrollback
+    /// idle. `claude respawn` preserves the conversation while replacing the
+    /// worker (PROBE-FINDINGS §2). The worst an accidental one costs is the panes' scrollback
     /// and a few seconds. An arm on a recoverable verb is a tax on the common
     /// case, and the confirm modal it would revive was deleted outright.
     ///
@@ -3516,7 +3465,7 @@ impl App {
     ///
     /// THIS PROCESS IS THE PROOF. It is the new binary, it started, it is
     /// about to draw; that is the licence to kill another tab's sidebar pane
-    /// and to stop another session's agent, and nothing weaker is. The panes it restarts are exactly the panes
+    /// and to restart another session's agent. The panes it restarts are exactly the panes
     /// `restart::plan` says ccmux created — an unmanaged pane in ccmux's own
     /// window is never one of them.
     ///
@@ -3538,45 +3487,15 @@ impl App {
     /// `finish_restart` does after the reads, so the rules it enforces are
     /// testable without a tmux server and without a `claude`.
     ///
-    /// EACH SESSION'S STOP LANDS BEFORE ANY OF ITS PANES RESPAWNS, AND THE
-    /// ORDER IS THE FEATURE. A pane is respawned with `claude attach <id>`, and
-    /// an agent is restarted by `claude stop <id>` followed by something that
-    /// resumes it. Those are the two halves of one operation, and only one
-    /// order composes:
+    /// `claude respawn <id>` replaces the worker and disconnects its clients
+    /// (PROBE-FINDINGS §2). Wait for that call before rebuilding any of its
+    /// panes, or it would disconnect the new `claude attach` too. A session
+    /// open in two panes gets one worker restart and two fresh clients.
     ///
-    ///   stop, then attach : the attach IS the resume. It brings the worker
-    ///                       back as a NEW process, which resolves `claude`
-    ///                       at launch and therefore comes up on the binary
-    ///                       installed now (PROBE-FINDINGS §2).
-    ///   attach, then stop : the pane re-attaches the OLD worker, draws it,
-    ///                       and is then stopped out from under itself.
-    ///
-    /// The rule is PER SESSION, and every pane of it: two panes may hold one
-    /// session (double-attach is legal, PROBE-FINDINGS §3), so a session's
-    /// panes are respawned together, only once its one stop has returned.
-    /// Panes owed no stop — sidebars, and sessions that are busy, already
-    /// stopped or unreadable — have nothing to wait for and go first.
-    ///
-    /// THE STOPS RUN IN PARALLEL (`restart::for_each_bounded`, up to
-    /// `stop_width` at once) after ONE read of the fleet, and each session's
-    /// panes come back the moment its own stop returns. Serial, the pass cost
-    /// one poll plus one stop per session with every pane dead until the last
-    /// one; now it costs about one stop per `stop_width` sessions. The price is
-    /// freshness past the first `stop_width` sessions: a queued stop acts on
-    /// the read plus its wait behind earlier stops, where the serial pass
-    /// re-read before each one.
-    ///
-    /// The pane pass is UNCONDITIONAL on what the agent pass did. A stop that
-    /// failed, an agent left busy, a session that vanished — none of them may
-    /// cost a pane its respawn, which is the job `R` had before agents were
-    /// part of it.
-    ///
-    /// Whether a stop was a RESTART depends on a pane coming back to resume
-    /// it, so the tally waits until every pane has been tried and is done in
-    /// `stopped`/`resumed` terms rather than at the `claude stop` call site.
-    /// The paneless sub-pass runs LAST: it touches no pane, so nothing here
-    /// waits on it, and every second it ran first would be a second longer
-    /// every paned session sat halted.
+    /// Panes with no pending worker restart go first. Each remaining group
+    /// reattaches as soon as its own call returns, even on error or timeout.
+    /// A pane failure cannot undo a successful worker restart. The serial
+    /// paneless pass runs last so it never delays those reattachments.
     fn restart_others(&mut self) {
         // PHASE 0 — CAN THIS IMAGE SEE ANYTHING AT ALL?
         //
@@ -3619,61 +3538,35 @@ impl App {
         let mut agents = restart::Agents::default();
 
         // PHASE 1 — one read, one verdict per paned session.
-        let (to_stop, readable) = self.paned_verdicts(&plan, deadline, &mut agents);
-        let waiting: BTreeSet<&str> = to_stop.iter().filter_map(|s| s.id.as_deref()).collect();
+        let (workers, readable) = self.paned_verdicts(&plan, deadline, &mut agents);
+        let waiting: BTreeSet<&str> = workers.iter().filter_map(|s| s.id.as_deref()).collect();
 
-        // PHASE 2 — the panes owed no stop, then each stopped session's panes
-        // as its stop returns. `resumed` records which sessions a pane actually
-        // came back holding: a respawn that failed is a resume that never
-        // happened.
+        // PHASE 2 — reattach each session after its worker call finishes.
         let mut failed = 0usize;
-        let mut resumed: BTreeSet<&str> = BTreeSet::new();
-        let mut stopped: Vec<&str> = Vec::new();
+        let mut unconfirmed = Vec::new();
         let waits_on = |t: &restart::Target| match &t.role {
             Role::Claude { entry } => waiting.contains(entry.short_id.as_str()),
             Role::Sidebar => false,
         };
         for t in plan.targets.iter().filter(|t| !waits_on(t)) {
-            self.respawn_target(t, cmd.as_deref(), &mut failed, &mut resumed);
+            self.respawn_target(t, cmd.as_deref(), &mut failed);
         }
-        let stop = self.agents_stop;
-        restart::for_each_bounded(&to_stop, self.stop_width, deadline, stop, |i, r| {
-            let Some(id) = to_stop[i].id.as_deref() else { return };
+        restart::for_each_bounded(&workers, self.respawn_width, deadline, self.agents_respawn, |i, r| {
+            let Some(id) = workers[i].id.as_deref() else { return };
             match r {
-                Some(Ok(())) => stopped.push(id),
-                // A failed stop, or one the budget never reached: either way
-                // the agent is still running its old binary.
-                Some(Err(_)) | None => agents.failed += 1,
+                Some(Ok(())) => agents.restarted += 1,
+                Some(Err(_)) => unconfirmed.push(workers[i].session_id.as_str()),
+                None => agents.failed += 1, // budget expired before the call
             }
             for t in plan.targets.iter().filter(|t| matches!(&t.role, Role::Claude { entry } if entry.short_id == id)) {
-                self.respawn_target(t, cmd.as_deref(), &mut failed, &mut resumed);
+                self.respawn_target(t, cmd.as_deref(), &mut failed);
             }
         });
 
-        // PHASE 3 — the agents nobody has open. Skipped when the fleet could
-        // not be read or the budget was gone before the first stop: the same
-        // poll would be asked the same question and the same clock would
-        // already be past.
-        if readable {
+        // PHASE 3 — verify all errors in one read after the panes are back.
+        // A failed read also rules out acting on the paneless population.
+        if readable && self.verify_respawn_errors(&unconfirmed, &mut agents) {
             self.restart_headless_agents(&plan, deadline, &mut agents);
-        }
-
-        // PHASE 4 — the verdict on each stop, which only its panes can give.
-        //
-        // A `claude stop` that returned Ok is HALF a restart. The other half is
-        // a pane coming back on `claude attach <id>`, and it can fail on its
-        // own: the pane was killed in the meantime, or `respawn-pane` errored.
-        // Counting the stop as the restart reported an upgrade for a worker
-        // that was in fact halted with nothing left to resume it — the one
-        // outcome of `R` an operator has to act on, filed under the one word
-        // that says no action is needed. What no pane resumed gets its own
-        // word (`Agents::stranded`).
-        for id in stopped {
-            if resumed.contains(id) {
-                agents.restarted += 1;
-            } else {
-                agents.stranded += 1;
-            }
         }
 
         // +1 for this process: it has already restarted, by the better
@@ -3693,14 +3586,29 @@ impl App {
         );
     }
 
-    /// Respawn one planned pane, tallying a failure or the session it resumed.
-    fn respawn_target<'p>(
-        &self,
-        t: &'p restart::Target,
-        sidebar_cmd: Option<&str>,
-        failed: &mut usize,
-        resumed: &mut BTreeSet<&'p str>,
-    ) {
+    /// A timed-out `claude respawn` can still reach the daemon. Check worker
+    /// presence by session UUID, even when tmux accepted the attach command.
+    /// A missing row has left the fleet. An unreadable fleet warrants the
+    /// same warning as a halted worker and ends the agent pass.
+    fn verify_respawn_errors(&self, session_ids: &[&str], out: &mut restart::Agents) -> bool {
+        if session_ids.is_empty() {
+            return true;
+        }
+        let Ok(after) = (self.agents_poll)() else {
+            out.stranded += session_ids.len();
+            return false;
+        };
+        for &id in session_ids {
+            match after.sessions.iter().find(|s| s.provider == Provider::Claude && s.session_id == id) {
+                Some(s) if s.has_worker() => out.failed += 1,
+                Some(_) => out.stranded += 1,
+                None => {}
+            }
+        }
+        true
+    }
+
+    fn respawn_target(&self, t: &restart::Target, sidebar_cmd: Option<&str>, failed: &mut usize) {
         let shell_cmd = match &t.role {
             // No path to start a sidebar with. Counted as a failure and
             // reported; a pane is never respawned into a guess.
@@ -3721,71 +3629,15 @@ impl App {
         };
         // R2 lives inside the helper: every one of these is an
         // `assert_in_session`-gated write on a validated `PaneId`.
-        match (self.respawn)(&self.tmux_session, &t.pane, &shell_cmd) {
-            Err(_) => *failed += 1,
-            Ok(()) => {
-                if let Role::Claude { entry } = &t.role {
-                    // ANY pane is enough: one session can sit in two panes
-                    // (double-attach is legal, PROBE-FINDINGS §3), and one
-                    // `claude attach` that came up is one resume.
-                    resumed.insert(entry.short_id.as_str());
-                }
-            }
+        if (self.respawn)(&self.tmux_session, &t.pane, &shell_cmd).is_err() {
+            *failed += 1;
         }
     }
 
-    /// `R`'s THIRD population: the agents themselves (SPEC §8.11).
-    ///
-    /// A background agent keeps the `claude` it was launched with for as long
-    /// as it lives, so an operator who upgrades and presses `R` used to get a
-    /// session of new sidebars and new attach clients talking to workers on a
-    /// version from days ago — measured on this host: of 7 live workers, 4 were
-    /// on 2.1.251 and 1 on 2.1.247 while the CLI had moved to 2.1.260. Two
-    /// sub-passes close that, and they differ in the call each one makes and
-    /// in nothing else.
-    ///
-    /// THE SCOPE RULE, one sentence for both: **`R` restarts agents that have
-    /// a LIVE WORKER, that ccmux can bring back, and that are neither working
-    /// nor blocked nor already stopped.**
-    ///
-    ///   * THE PANED AGENTS (`Plan::agent_ids`, decided here) — the sessions a
-    ///     pane is about to re-attach. The resume is that pane's respawned
-    ///     `claude attach <id>`, so this only decides which to stop;
-    ///     `restart_others` stops them and settles the counts. Liveness is not
-    ///     tested and does not need to be: the pane is respawned either way,
-    ///     and its `claude attach` resumes the session whether a worker was up
-    ///     or not.
-    ///   * THE PANELESS AGENTS (`restart_headless_agents`) — a live worker
-    ///     with NO CLIENT ANYWHERE, restarted by `claude respawn <id>`.
-    ///
-    /// The two populations are DISJOINT by construction — `Plan::held` for the
-    /// panes ccmux owns in THIS tmux session, `agents::attached_ids` for every
-    /// `claude attach` client on the machine — so no session is restarted twice
-    /// and nothing is counted twice.
-    ///
-    /// WHICH STATES: `restart::agent_verdict`, the same function for both —
-    /// Idle and `done` yes; Working and Blocked `busy`; `stopped` refused and
-    /// not counted, because a stopped session is not running an old binary,
-    /// it is not running. Applying that to only one population would let `R`
-    /// revive a stopped session when it happened to have a pane and not
-    /// otherwise.
-    ///
-    /// ONE READ AUTHORISES EVERY PANED STOP. `App::sessions` is up to one poll
-    /// interval old at the best of times, and in the process that runs this
-    /// pass it is EMPTY — `finish_restart` runs before the first `tick` — so
-    /// the fleet is read here, immediately before the stops are launched
-    /// together. The window between the read and a stop cannot be closed —
-    /// the CLI has no conditional stop, and no read-then-act pair is atomic —
-    /// but the first `stop_width` stops land within one `claude agents --json`
-    /// round trip (~0.15 s measured) of the read, and each later one within
-    /// that plus its wait behind the stops ahead of it in the queue.
-    ///
-    /// Returns the sessions to stop, and whether the pass may go on to the
-    /// paneless agents: `false` when the budget was gone or the read FAILED.
-    /// A poll failure means ccmux cannot tell working from idle, so nothing is
-    /// stopped, every paned agent is counted as not restarted, and retrying
-    /// would spend the budget on a `claude` that has already said it cannot
-    /// answer.
+    /// Read the fleet once for all sessions with planned attaches. The fresh
+    /// sidebar has no cached fleet yet. Claude offers no conditional respawn,
+    /// so state can change while a session waits for a free worker slot.
+    /// A failed read or exhausted budget also skips the paneless pass.
     fn paned_verdicts(
         &self,
         plan: &restart::Plan,
@@ -3807,17 +3659,17 @@ impl App {
                 return (Vec::new(), false);
             }
         };
-        let mut to_stop = Vec::new();
+        let mut workers = Vec::new();
         for id in ids {
             // A session ccmux has open in a pane but that the fleet no longer
             // lists cannot be read, so it cannot be shown to be idle. Fail
-            // closed: not stopped, and counted.
+            // closed and count the missing session.
             let Some(sess) = fresh.sessions.iter().find(|s| s.provider == Provider::Claude && s.id.as_deref() == Some(id)) else {
                 out.failed += 1;
                 continue;
             };
             match restart::agent_verdict(sess) {
-                restart::Verdict::Restart => to_stop.push(sess.clone()),
+                restart::Verdict::Restart => workers.push(sess.clone()),
                 restart::Verdict::Busy => out.busy += 1,
                 // Already stopped: no worker, nothing to bring onto the new
                 // binary, and nothing to report as an exception. Its pane is
@@ -3826,28 +3678,12 @@ impl App {
                 restart::Verdict::NotRunning => {}
             }
         }
-        (to_stop, true)
+        (workers, true)
     }
 
     /// The LIVE agents NOBODY HAS OPEN, restarted here.
     ///
-    /// WHERE IT SITS, AND WHY. LAST, after every pane has been respawned.
-    /// These sessions touch no pane, so nothing in the paned pass has an
-    /// ordering relationship with them in either direction, and every second
-    /// spent here first would be a second longer that every paned session
-    /// sat halted with no attach yet. Its own per-target re-poll stays serial:
-    /// it is bounded by the same budget, and needs `/proc`, so it never runs
-    /// on macOS at all.
-    ///
-    /// ONE VERB, NOT A PAIR. `claude respawn <id>` halts the worker and starts
-    /// the new one inside the daemon, so this sub-pass cannot leave a stop
-    /// without its partner and cannot be interrupted between them. It replaced
-    /// `claude stop` + `claude --bg --resume <sessionId>`, whose documented
-    /// fork branch ("starts a copy and says so when the session is already
-    /// running") fired inside exactly the window ccmux created by resuming
-    /// immediately after its own stop — measured at roughly one resume in
-    /// twenty, each one an extra live agent and a duplicated conversation
-    /// reported as a success. See `agents::respawn`.
+    /// Run after the panes so the serial per-session polls never delay them.
     ///
     /// WHO IS IN SCOPE, and the second half of it is why this function reads
     /// `/proc` at all. The fleet is MACHINE-WIDE; `Plan::held` is scoped to
@@ -3958,28 +3794,9 @@ impl App {
             }
             if (self.agents_respawn)(sess).is_ok() {
                 out.restarted += 1;
-                continue;
-            }
-            // THE VERIFYING POLL. See the doc above: the error says nothing
-            // about the worker, and the three outcomes it hides need three
-            // different words.
-            match (self.agents_poll)() {
-                Ok(after) => match after.sessions.iter().find(|s| s.provider == Provider::Claude && s.session_id == t.session_id) {
-                    // Gone from the fleet: same rule as above, nothing to say.
-                    None => {}
-                    Some(s) if s.has_worker() => out.failed += 1,
-                    Some(_) => out.stranded += 1,
-                },
-                // Two failures in a row, and the second is a poll: ccmux can no
-                // longer tell working from halted, so it stops guessing. This
-                // one gets the word that asks the operator to LOOK, because the
-                // outcome it might be hiding is a halted agent; the rest are
-                // `failed`, exactly as any other poll failure ends the pass.
-                Err(_) => {
-                    out.stranded += 1;
-                    out.failed += left - 1;
-                    return;
-                }
+            } else if !self.verify_respawn_errors(&[&t.session_id], out) {
+                out.failed += left - 1;
+                return;
             }
         }
     }
@@ -6140,15 +5957,8 @@ mod tests {
             // session on the operator's daemon). Tests that exercise the submit
             // path install their own recording stub.
             dispatch: |_, _, _| panic!("unit test reached dispatch_background"),
-            // STRUCTURAL, exactly like `dispatch` and `respawn`: `R`'s agent
-            // pass STOPS live sessions, and the unit suite runs on the same
-            // machine as the operator's real fleet. Neither seam may reach a
-            // real `claude` from a hermetic test, so both panic until a test
-            // installs its own recording stub.
+            // Keep the test suite off the operator's real fleet.
             agents_poll: || panic!("unit test reached agents::poll"),
-            agents_stop: |_| panic!("unit test reached agents::stop"),
-            // Same rule again, and this one would SPAWN: `claude respawn`
-            // starts a worker for a real session on the operator's daemon.
             agents_respawn: |_| panic!("unit test reached agents::respawn"),
             // "SCANNED, AND NOBODY IS ATTACHED" is the ambient truth of a unit
             // test — no `/proc`, no clients — so every test written before the
@@ -6156,7 +5966,7 @@ mod tests {
             // subject IS the guard says so by replacing this.
             agents_attached: || Some(BTreeSet::new()),
             agent_budget: AGENT_BUDGET,
-            stop_width: 1,
+            respawn_width: 1,
         }
     }
 
@@ -11675,7 +11485,7 @@ mod tests {
         static RESPAWNS: std::cell::RefCell<Vec<(String, String)>> =
             const { std::cell::RefCell::new(Vec::new()) };
         /// ONE TIMELINE across BOTH seams, which is the only way the ordering
-        /// property can be asserted at all: "a session's stop lands before its
+        /// property can be asserted at all: "a session's worker restart lands before its
         /// panes respawn" is a statement about two recorders, and two separate lists
         /// cannot say anything about which came first.
         static ORDER: std::cell::RefCell<Vec<String>> =
@@ -11688,12 +11498,9 @@ mod tests {
             const { std::cell::RefCell::new(Vec::new()) };
         /// Panes whose respawn the seam must REFUSE. Empty by default, so
         /// every test that does not name a pane sees the seam it always saw.
-        /// A respawn can genuinely fail — the pane was killed between the
-        /// phases, tmux said no — and that failure is the difference between
-        /// an agent that was restarted and one left halted.
         static RESPAWN_FAIL: std::cell::RefCell<BTreeSet<String>> =
             const { std::cell::RefCell::new(BTreeSet::new()) };
-        /// Short ids whose paneless `claude respawn` must fail. Empty by
+        /// Short ids whose `claude respawn` must fail. Empty by
         /// default. A respawn can fail on its own — the daemon refused, the
         /// CLI wedged, `run_bounded` killed the client — and with no pane to
         /// fall back on, what that failure MEANT is the whole difference
@@ -11721,7 +11528,7 @@ mod tests {
     }
 
     /// Make the respawn of `pane` fail, as tmux does when the pane was killed
-    /// between its session's stop and its respawn.
+    /// between its session's worker restart and its respawn.
     fn respawn_fails(pane: &str) {
         RESPAWN_FAIL.with(|f| {
             f.borrow_mut().insert(pane.to_string());
@@ -11753,27 +11560,7 @@ mod tests {
         })
     }
 
-    /// The stop seam. It records on the shared timeline AND calls through to
-    /// `agents::stop`, whose process boundary is closed in test builds — so the
-    /// same call proves the ORDER here and the exact argv (`stop <id>`) in
-    /// `agents::test_spawn`, and `fail_next` still works on it.
-    fn recording_stop(session: &Session) -> Result<(), AgentsError> {
-        assert_eq!(session.provider, Provider::Claude);
-        let id = session.id.as_deref().unwrap();
-        ORDER.with(|o| o.borrow_mut().push(format!("stop {id}")));
-        agents::stop(session)
-    }
-
-    /// The paneless-restart seam, on the SAME timeline as the stops and the
-    /// pane respawns — which is the only way the phase ordering can be
-    /// asserted at all — and calling through to `agents::respawn`, whose
-    /// process boundary is closed in test builds, so `agents::test_spawn`
-    /// still proves the exact argv.
-    ///
-    /// Logged as `respawn-agent <id>`, not `respawn <id>`: the pane seam
-    /// already owns `respawn %N` on this timeline, and an ordering assertion
-    /// that could not tell a pane from an agent would pass for the wrong
-    /// reason.
+    /// Record worker and pane calls separately on the same timeline.
     fn recording_agent_respawn(session: &Session) -> Result<(), AgentsError> {
         assert_eq!(session.provider, Provider::Claude);
         let id = session.id.as_deref().unwrap();
@@ -11787,7 +11574,7 @@ mod tests {
         agents::respawn(session)
     }
 
-    /// Make the paneless restart of `id` fail, as it does when the daemon
+    /// Make the worker restart of `id` fail, as it does when the daemon
     /// refuses — or when `run_bounded` kills a client that had already asked.
     fn agent_respawn_fails(id: &str) {
         RESPAWN_AGENT_FAIL.with(|f| {
@@ -11877,7 +11664,6 @@ mod tests {
         ];
         a.respawn = recording_respawn;
         a.agents_poll = fixture_poll;
-        a.agents_stop = recording_stop;
         a.agents_respawn = recording_agent_respawn;
         a.agents_attached = fixture_attached;
         // Both mapped panes hold a session that is finished and idle, so the
@@ -12149,7 +11935,7 @@ mod tests {
 
     /// THE SAFETY TEST FOR THE AGENT PASS. A working agent is mid-task, with
     /// half-applied edits on disk and a tool call possibly in flight, and
-    /// `claude stop` would take all of it. `R` must stay safe to press at any
+    /// `claude respawn` would take all of it. `R` must stay safe to press at any
     /// moment, so a Working row is left on its old binary and the footer says
     /// so — the trade, stated.
     #[test]
@@ -12165,7 +11951,7 @@ mod tests {
 
         assert_eq!(
             agents::test_spawn::joined(),
-            vec!["stop bbbbbbbb"],
+            vec!["respawn bbbbbbbb"],
             "a working agent must never be stopped"
         );
         // Its PANE still restarts — the attach client is disposable, and the
@@ -12209,7 +11995,7 @@ mod tests {
 
             assert_eq!(
                 agents::test_spawn::joined(),
-                vec!["stop bbbbbbbb"],
+                vec!["respawn bbbbbbbb"],
                 "a blocked agent was stopped ({label})"
             );
             assert_eq!(
@@ -12243,7 +12029,7 @@ mod tests {
 
             assert_eq!(
                 agents::test_spawn::joined(),
-                vec!["stop aaaaaaaa", "stop bbbbbbbb"],
+                vec!["respawn aaaaaaaa", "respawn bbbbbbbb"],
                 "an idle agent was left on the old binary ({label})"
             );
             assert_eq!(
@@ -12287,7 +12073,7 @@ mod tests {
 
         assert_eq!(
             agents::test_spawn::joined(),
-            vec!["stop bbbbbbbb"],
+            vec!["respawn bbbbbbbb"],
             "a session the operator stopped must stay stopped"
         );
         let panes: Vec<String> = recorded().into_iter().map(|(p, _)| p).collect();
@@ -12319,7 +12105,7 @@ mod tests {
 
         a.restart_others();
 
-        assert_eq!(agents::test_spawn::joined(), vec!["stop bbbbbbbb"]);
+        assert_eq!(agents::test_spawn::joined(), vec!["respawn bbbbbbbb"]);
         assert_eq!(
             a.message.clone().unwrap_or_default_msg().0,
             "restarted 2 sidebars, 2 panes, 1 agent"
@@ -12348,13 +12134,8 @@ mod tests {
 
         assert_eq!(
             agents::test_spawn::joined(),
-            vec!["stop aaaaaaaa", "stop bbbbbbbb"],
+            vec!["respawn aaaaaaaa", "respawn bbbbbbbb"],
             "a session with no worker must never be restarted, which would START it"
-        );
-        assert!(
-            !order().iter().any(|e| e.starts_with("respawn-agent ")),
-            "nothing may be respawned that was not running: {:?}",
-            order()
         );
     }
 
@@ -12383,7 +12164,7 @@ mod tests {
 
         assert_eq!(
             agents::test_spawn::joined(),
-            vec!["stop aaaaaaaa", "stop bbbbbbbb", "respawn zzzzzzzz"],
+            vec!["respawn aaaaaaaa", "respawn bbbbbbbb", "respawn zzzzzzzz"],
             "the live paneless agent is respawned; the dormant one is not touched"
         );
         // Its pane pass is untouched: the headless session has no pane, and no
@@ -12515,7 +12296,7 @@ mod tests {
 
             assert_eq!(
                 agents::test_spawn::joined(),
-                vec!["stop aaaaaaaa", "stop bbbbbbbb"],
+                vec!["respawn aaaaaaaa", "respawn bbbbbbbb"],
                 "a paneless agent that is not idle was stopped ({label})"
             );
             let want = if want_busy {
@@ -12564,13 +12345,8 @@ mod tests {
 
         assert_eq!(
             agents::test_spawn::joined(),
-            vec!["stop aaaaaaaa", "stop bbbbbbbb"],
+            vec!["respawn aaaaaaaa", "respawn bbbbbbbb"],
             "the enumeration's snapshot authorised the act instead of the re-poll"
-        );
-        assert!(
-            !order().iter().any(|e| e.starts_with("respawn-agent ")),
-            "a dormant session was respawned: {:?}",
-            order()
         );
         assert_eq!(
             a.message.clone().unwrap_or_default_msg().0,
@@ -12578,12 +12354,9 @@ mod tests {
         );
     }
 
-    /// The disjointness rule, end to end. `bbbbbbbb` is live AND held by `%5`,
-    /// so it belongs to the pane population — one stop, resumed by its pane,
-    /// and no `claude respawn` on top. Two acts for one restart would be a
-    /// second destructive call and a double count.
+    /// A live session held by a pane must be excluded from the paneless pass.
     #[test]
-    fn a_live_session_ccmux_has_open_is_restarted_by_its_pane_and_not_twice() {
+    fn a_live_session_ccmux_has_open_is_restarted_once() {
         let mut a = app();
         restartable(&mut a);
         fleet(vec![Ok(vec![
@@ -12595,7 +12368,7 @@ mod tests {
 
         assert_eq!(
             agents::test_spawn::joined(),
-            vec!["stop aaaaaaaa", "stop bbbbbbbb"],
+            vec!["respawn aaaaaaaa", "respawn bbbbbbbb"],
             "a session a pane holds must not also be respawned headlessly"
         );
         assert_eq!(
@@ -12624,7 +12397,7 @@ mod tests {
 
         assert_eq!(
             agents::test_spawn::joined(),
-            vec!["stop bbbbbbbb"],
+            vec!["respawn bbbbbbbb"],
             "the parked pane's agent must be left running"
         );
         assert_eq!(
@@ -12662,7 +12435,7 @@ mod tests {
 
         assert_eq!(
             agents::test_spawn::joined(),
-            vec!["stop aaaaaaaa", "stop bbbbbbbb"],
+            vec!["respawn aaaaaaaa", "respawn bbbbbbbb"],
             "another window's live attach was about to be killed"
         );
         assert_eq!(
@@ -12696,7 +12469,7 @@ mod tests {
 
         assert_eq!(
             agents::test_spawn::joined(),
-            vec!["stop aaaaaaaa", "stop bbbbbbbb"],
+            vec!["respawn aaaaaaaa", "respawn bbbbbbbb"],
             "absent evidence authorised the act"
         );
         let panes: Vec<String> = recorded().into_iter().map(|(p, _)| p).collect();
@@ -12716,7 +12489,7 @@ mod tests {
     /// row in the fleet, counted as a success. `claude respawn` has no such
     /// branch, and no argv this pass builds may reintroduce one.
     #[test]
-    fn the_agent_pass_builds_only_stop_and_respawn_argvs() {
+    fn the_agent_pass_builds_only_respawn_argvs() {
         let mut a = app();
         restartable(&mut a);
         fleet(vec![Ok(vec![
@@ -12730,7 +12503,7 @@ mod tests {
         let argv = agents::test_spawn::calls();
         assert_eq!(
             agents::test_spawn::joined(),
-            vec!["stop aaaaaaaa", "stop bbbbbbbb", "respawn zzzzzzzz"]
+            vec!["respawn aaaaaaaa", "respawn bbbbbbbb", "respawn zzzzzzzz"]
         );
         for c in &argv {
             assert!(
@@ -12740,11 +12513,7 @@ mod tests {
         }
     }
 
-    /// A pane parked after `Ctrl+Z` is the operator's shell now, so `R` does
-    /// not respawn it — and therefore nothing would re-attach its session.
-    /// Stopping it would leave that agent halted with no resume, which is a
-    /// stop wearing a restart's name. Out of scope, and its pane-level skip is
-    /// already reported.
+    /// A parked pane and its worker are both outside the restart scope.
     #[test]
     fn a_pane_parked_after_ctrl_z_leaves_its_agent_alone() {
         let mut a = app();
@@ -12757,7 +12526,7 @@ mod tests {
 
         assert_eq!(
             agents::test_spawn::joined(),
-            vec!["stop bbbbbbbb"],
+            vec!["respawn bbbbbbbb"],
             "the parked pane's agent must be left running"
         );
         assert_eq!(
@@ -12824,13 +12593,9 @@ mod tests {
         }
     }
 
-    /// A session's stop lands before ANY of its panes respawns: `claude
-    /// attach` is the resume, and an attach that came up first would re-attach
-    /// the old worker and then be stopped out from under itself. Per session,
-    /// not per pass — panes owed no stop (the other tab's sidebar `%4`) have
-    /// nothing to wait for and go first.
+    /// The sidebar can start immediately. Each attach waits for its own worker.
     #[test]
-    fn every_stop_lands_before_its_sessions_respawns() {
+    fn each_worker_respawns_before_its_panes() {
         let mut a = app();
         restartable(&mut a);
 
@@ -12839,15 +12604,15 @@ mod tests {
         let log: Vec<String> = order().into_iter().filter(|e| e != "poll").collect();
         assert_eq!(
             log,
-            vec!["respawn %4", "stop aaaaaaaa", "respawn %2", "stop bbbbbbbb", "respawn %5"],
+            vec!["respawn %4", "respawn-agent aaaaaaaa", "respawn %2", "respawn-agent bbbbbbbb", "respawn %5"],
             "{log:?}"
         );
     }
 
     /// The same property with a session open in TWO panes: both of them wait
-    /// for its one stop.
+    /// for its one restart.
     #[test]
-    fn every_pane_of_a_doubly_attached_session_waits_for_its_stop() {
+    fn every_pane_of_a_doubly_attached_session_waits_for_its_worker() {
         let mut a = app();
         restartable(&mut a);
         a.panes.push(pane("%6", 1, 3, 116, 40, false));
@@ -12865,16 +12630,16 @@ mod tests {
         a.restart_others();
 
         let log = order();
-        let stop_b = log.iter().position(|e| e == "stop bbbbbbbb").expect("stopped");
+        let worker_b = log.iter().position(|e| e == "respawn-agent bbbbbbbb").expect("stopped");
         for p in ["respawn %5", "respawn %6"] {
             let at = log.iter().position(|e| e == p).expect("respawned");
-            assert!(stop_b < at, "{p} came up before its session's stop: {log:?}");
+            assert!(worker_b < at, "{p} came up before its session's worker restart: {log:?}");
         }
     }
 
     /// THE HEADLESS PASS RUNS LAST. Its sessions touch no pane, so nothing in
     /// the paned pass waits on it — and every second it ran first would be a
-    /// second longer every paned session sat halted with no attach.
+    /// second longer the operator waited for the panes.
     #[test]
     fn the_headless_pass_runs_after_every_pane_is_back() {
         let mut a = app();
@@ -12892,9 +12657,9 @@ mod tests {
             log,
             vec![
                 "respawn %4",
-                "stop aaaaaaaa",
+                "respawn-agent aaaaaaaa",
                 "respawn %2",
-                "stop bbbbbbbb",
+                "respawn-agent bbbbbbbb",
                 "respawn %5",
                 "respawn-agent zzzzzzzz",
             ],
@@ -12902,12 +12667,12 @@ mod tests {
         );
     }
 
-    /// ONE READ AUTHORISES EVERY PANED STOP, and it is taken immediately
+    /// ONE READ AUTHORISES EVERY PANED RESTART, and it is taken immediately
     /// before they are launched together. `bbbbbbbb` is working in that read,
     /// so it is not stopped; a later read (here, the headless enumeration)
     /// cannot reach back and authorise one.
     #[test]
-    fn one_read_authorises_every_paned_stop() {
+    fn one_read_authorises_every_paned_restart() {
         let mut a = app();
         restartable(&mut a);
         fleet(vec![
@@ -12923,13 +12688,13 @@ mod tests {
 
         a.restart_others();
 
-        assert_eq!(agents::test_spawn::joined(), vec!["stop aaaaaaaa"]);
+        assert_eq!(agents::test_spawn::joined(), vec!["respawn aaaaaaaa"]);
         let log = order();
-        let first_stop = log.iter().position(|e| e.starts_with("stop ")).expect("a stop");
+        let first_restart = log.iter().position(|e| e.starts_with("respawn-agent ")).expect("a worker call");
         assert_eq!(
-            log[..first_stop].iter().filter(|e| *e == "poll").count(),
+            log[..first_restart].iter().filter(|e| *e == "poll").count(),
             1,
-            "exactly one read before the stops: {log:?}"
+            "exactly one read before the worker calls: {log:?}"
         );
         assert_eq!(
             log.iter().filter(|e| *e == "poll").count(),
@@ -12943,21 +12708,22 @@ mod tests {
         );
     }
 
-    /// NO CASCADE. One `claude stop` failing — a wedged daemon, a session the
+    /// NO CASCADE. One `claude respawn` failing — a wedged daemon, a session the
     /// CLI refuses — must cost that agent its upgrade and nothing else: the
     /// remaining agents are still restarted, every pane is still respawned, and
     /// the operator is told a number rather than left to notice.
     #[test]
-    fn a_failed_stop_does_not_cascade_and_is_reported() {
+    fn a_failed_respawn_does_not_cascade_and_is_reported() {
         let mut a = app();
         restartable(&mut a);
+        fleet(vec![Ok(vec![live(bg("aaaaaaaa", "a", State::Done)), live(bg("bbbbbbbb", "b", State::Done))])]);
         agents::test_spawn::fail_next("daemon is not running");
 
         a.restart_others();
 
         assert_eq!(
             agents::test_spawn::joined(),
-            vec!["stop aaaaaaaa", "stop bbbbbbbb"],
+            vec!["respawn aaaaaaaa", "respawn bbbbbbbb"],
             "the failure stopped the pass instead of costing one agent"
         );
         let panes: Vec<String> = recorded().into_iter().map(|(p, _)| p).collect();
@@ -13010,7 +12776,7 @@ mod tests {
 
         a.restart_others();
 
-        assert_eq!(agents::test_spawn::joined(), vec!["stop bbbbbbbb"]);
+        assert_eq!(agents::test_spawn::joined(), vec!["respawn bbbbbbbb"]);
         assert_eq!(
             a.message.clone().unwrap_or_default_msg().0,
             "restarted 2 sidebars, 2 panes, 1 agent (1 not restarted)"
@@ -13030,7 +12796,7 @@ mod tests {
         a.restart_others();
 
         assert!(
-            !order().iter().any(|e| e == "poll" || e.starts_with("stop ")),
+            !order().iter().any(|e| e == "poll" || e.starts_with("respawn-agent ")),
             "an exhausted budget must not even read the fleet: {:?}",
             order()
         );
@@ -13071,22 +12837,9 @@ mod tests {
         assert_eq!(panes, vec!["%2", "%4", "%5"], "{panes:?}");
     }
 
-    /// THE REGRESSION TEST for a footer that reported an upgrade for a worker
-    /// that was not running.
-    ///
-    /// `restarted` used to be incremented the moment `claude stop` returned Ok,
-    /// which is HALF the operation. The resume is the pane's respawned
-    /// `claude attach`, and it can fail on its own — kill that pane between its
-    /// session's stop and its respawn (reproduced live with `tmux kill-pane`) and
-    /// the agent is stopped with nothing left to bring it back, while the
-    /// footer counted it among the successes and no word in `note` covered the
-    /// state it was actually in.
-    ///
-    /// Now the tally waits for the panes: the stop that got its pane back is
-    /// `restarted`, the one that did not is `left stopped` — its own word,
-    /// because it is the only outcome of `R` that asks the operator to act.
+    /// A worker restart succeeds even when tmux loses the only pane.
     #[test]
-    fn an_agent_whose_pane_never_came_back_is_reported_as_left_stopped() {
+    fn a_lost_pane_does_not_undo_a_worker_restart() {
         let mut a = app();
         restartable(&mut a);
         // `%2` holds `aaaaaaaa`; it is gone by the time its respawn comes.
@@ -13094,25 +12847,46 @@ mod tests {
 
         a.restart_others();
 
-        // BOTH were stopped — one pane's failure does not steer the stops.
+        // Both worker calls succeeded.
         assert_eq!(
             agents::test_spawn::joined(),
-            vec!["stop aaaaaaaa", "stop bbbbbbbb"],
+            vec!["respawn aaaaaaaa", "respawn bbbbbbbb"],
             "the agent pass must not be steered by a pane failure"
         );
-        // But only `bbbbbbbb` was resumed, and only it is claimed.
         assert_eq!(
             a.message.clone().unwrap_or_default_msg().0,
-            "restarted 2 sidebars, 2 panes, 1 agent (1 failed, 1 left stopped)"
+            "restarted 2 sidebars, 2 panes, 2 agents (1 failed)"
         );
     }
 
-    /// The same rule from the other side: one session in two panes is resumed
-    /// if EITHER pane comes back. Double-attach is legal (PROBE-FINDINGS §3),
-    /// so one surviving `claude attach` is one running worker, and calling that
-    /// `left stopped` would send the operator to fix a session that is fine.
     #[test]
-    fn one_surviving_pane_is_enough_to_resume_a_doubly_attached_session() {
+    fn paned_respawn_errors_share_one_verification_after_reattaching() {
+        let mut a = app();
+        restartable(&mut a);
+        let first = live(bg("aaaaaaaa", "a", State::Done));
+        let second = bg("bbbbbbbb", "b", State::Done);
+        fleet(vec![
+            Ok(vec![first.clone(), live(second.clone())]),
+            Ok(vec![first, second]),
+        ]);
+        agent_respawn_fails("aaaaaaaa");
+        agent_respawn_fails("bbbbbbbb");
+        attach_scan_fails();
+
+        a.restart_others();
+
+        assert_eq!(order(), vec![
+            "poll", "respawn %4", "respawn-agent aaaaaaaa", "respawn %2",
+            "respawn-agent bbbbbbbb", "respawn %5", "poll",
+        ]);
+        assert_eq!(
+            a.message.clone().unwrap_or_default_msg().0,
+            "restarted 2 sidebars, 2 panes, 0 agents (1 not restarted, 1 left stopped, paneless pass skipped)"
+        );
+    }
+
+    #[test]
+    fn a_failed_attach_is_counted_per_pane() {
         let mut a = app();
         restartable(&mut a);
         // `%6` in my window holds the same session as `%5` in the other tab.
@@ -13138,12 +12912,8 @@ mod tests {
         );
     }
 
-    /// Double-attach is legal, so one session can sit in two panes. It is
-    /// stopped ONCE — a second `claude stop` for one restart is a second
-    /// destructive call, and it would be counted twice in the footer — while
-    /// both panes still re-attach.
     #[test]
-    fn a_session_open_in_two_panes_is_stopped_once() {
+    fn a_session_open_in_two_panes_is_respawned_once() {
         let mut a = app();
         restartable(&mut a);
         // `%6` in my window holds the same session as `%5` in the other tab.
@@ -13163,8 +12933,8 @@ mod tests {
 
         assert_eq!(
             agents::test_spawn::joined(),
-            vec!["stop aaaaaaaa", "stop bbbbbbbb"],
-            "one session, one stop"
+            vec!["respawn aaaaaaaa", "respawn bbbbbbbb"],
+            "one session, one restart"
         );
         let panes: Vec<String> = recorded().into_iter().map(|(p, _)| p).collect();
         assert_eq!(panes, vec!["%4", "%2", "%6", "%5"], "both panes re-attach: {panes:?}");

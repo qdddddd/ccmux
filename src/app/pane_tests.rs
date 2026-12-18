@@ -1143,7 +1143,6 @@ fn r_from_a_codex_row_restarts_only_sidebars_and_claude_and_reports_each_skip_on
         map_pane(a, server, 1, &claude, "");
         a.respawn = tmux::respawn_pane;
         a.agents_poll = || Ok(model::Payload { sessions: vec![], dropped: 0 });
-        a.agents_stop = agents::stop;
         a.agents_respawn = agents::respawn;
         agents::test_spawn::reset();
         assert_eq!(press(a, 'R'), Action::Restart);

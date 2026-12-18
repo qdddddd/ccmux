@@ -408,7 +408,7 @@ as they are.
 | This sidebar | `exec` |
 | Other tabs' sidebars | `respawn-pane` |
 | Claude panes ccmux opened | `respawn-pane` with `claude attach` |
-| Idle or done agents in those panes | `claude stop`, then the pane re-attaches |
+| Idle or done agents in those panes | `claude respawn <id>` once per session, then `claude attach <id>` in each pane |
 | Idle or done running agents with no pane | `claude respawn` |
 | Working or blocked agents | Skipped, and counted as `busy` |
 | Stopped or finished sessions | Skipped, never started |
@@ -418,8 +418,10 @@ as they are.
 | agy panes | Skipped |
 | Agents attached anywhere else on the machine | Skipped |
 
-A restarted agent keeps its id, name and conversation. Its age resets, because
-the start time is the worker's. Pane scrollback is lost.
+A restarted agent keeps its id and conversation even if reattaching a pane fails.
+Its age resets and the CLI may show its short id as its name until it stops.
+Pane scrollback is lost. Without readable `/proc`, including on macOS, `R`
+skips the paneless pass.
 
 `R` checks that the new binary runs before it restarts anything. If it does not,
 nothing is touched and the footer shows the error. It also requires Codex flag
@@ -455,9 +457,7 @@ v2 pane map, including Claude pane records, and strip Codex dismissal tags.
 - On a Pi row, the first `Ctrl-x` offers file deletion. A confirmed second press removes the session file.
 - On an agy row, the first `Ctrl-x` offers deletion. A confirmed second press
   runs `agy conversations clean`, which removes the conversation and its subagents.
-- `R` also runs `claude stop` and `claude respawn`, only on idle or done agents,
-  and resumes each one straight away. It never deletes anything and never starts
-  a session that was not running.
+- `R` runs `claude respawn` only on idle or done agents. It never deletes a session.
 - Every tmux command is scoped to the ccmux session. Panes in your other
   sessions are never touched.
 
