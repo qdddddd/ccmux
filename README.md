@@ -409,19 +409,19 @@ as they are.
 | Other tabs' sidebars | `respawn-pane` |
 | Claude panes ccmux opened | `respawn-pane` with `claude attach` |
 | Idle or done agents in those panes | `claude respawn <id>` once per session, then `claude attach <id>` in each pane |
-| Idle or done running agents with no pane | `claude respawn` |
+| Idle or done background agents running outside this workspace's pane map | `claude respawn <id>` even if attached elsewhere |
 | Working or blocked agents | Skipped, and counted as `busy` |
-| Stopped or finished sessions | Skipped, never started |
+| Stopped sessions and dormant agents | Skipped, never started |
 | Detached panes | Skipped, and counted as `skipped` |
 | Codex panes | Skipped; the app-server is untouched |
 | Pi panes | Skipped |
 | agy panes | Skipped |
-| Agents attached anywhere else on the machine | Skipped |
 
 A restarted agent keeps its id and conversation even if reattaching a pane fails.
 Its age resets and the CLI may show its short id as its name until it stops.
-Pane scrollback is lost. Without readable `/proc`, including on macOS, `R`
-skips the paneless pass.
+Pane scrollback is lost. **Restarting a worker disconnects all its clients.**
+Only managed panes in this workspace reconnect automatically. In other
+terminals, run `claude attach <id>` again or press Enter in a parked ccmux pane.
 
 `R` checks that the new binary runs before it restarts anything. If it does not,
 nothing is touched and the footer shows the error. It also requires Codex flag

@@ -1073,14 +1073,6 @@ pub fn stop(id: &str) -> Result<(), AgentsError>;
 /// argument. `--all` is never built.
 pub fn respawn(id: &str) -> Result<(), AgentsError>;
 
-/// Every session a live `claude attach <id>` process names, ANYWHERE ON THIS
-/// MACHINE, from a read-only `/proc/<pid>/cmdline` scan matched on argv[0]'s
-/// file name + `attach` + the id. `None` = the scan could not run, which is not
-/// the same as finding nobody and must never be read as it (§8.11).
-/// NOT §5.4's ancestry walk: no ppid chain, no `list-panes -a`, no pane
-/// resolution, and nothing it returns authorises an act — it only refuses.
-pub fn attached_ids() -> Option<BTreeSet<String>>;
-
 /// `claude logs <id>`. Output is a RAW ANSI/PTY DUMP including alt-screen setup
 /// and cursor moves (PROBE-FINDINGS §2) — always pass it through `strip_ansi`
 /// before display. Returns the last `lines` lines after stripping.
@@ -3097,12 +3089,9 @@ THE IMAGE THAT COMES UP DOES THE REST — it is the proof the binary runs.
            verify all collected UUIDs with one poll as in phase 3
                poll error -> mark those workers stranded and skip phase 3
 
-           PHASE 3 — THE PANELESS AGENTS, last: they touch no pane. Live
-           workers with NO CLIENT ANYWHERE; one call does both halves.
-           agents::attached_ids()               # every `claude attach <id>` on the box
-               None -> blind = true, SKIP         # could not look != looked and found none
+           PHASE 3 — live background workers outside this workspace’s pane map
            agents::poll()                       # ENUMERATE; Err -> skip, count nothing
-           for t in restart::headless_targets(fleet, plan.held, attached):
+           for t in restart::headless_targets(fleet, plan.held):
                past the deadline -> count the rest as failed, stop
                agents::poll()                   # RE-READ, immediately before this act
                    Err  -> count the rest as failed, stop
@@ -3134,12 +3123,8 @@ planned Claude attaches. A parked pane alone never qualifies its session.
 The paned pass uses the planned attach and the fleet state for eligibility.
 The paneless pass additionally requires a live worker pid.
 
-*Scope: the paneless agents* — `restart::headless_targets`: a LIVE WORKER,
-NO CLIENT ANYWHERE, and the shape the command needs (a background kind, a
-non-empty short id). The verb is `claude respawn <id>` (PROBE-FINDINGS §2),
-which needs no terminal, so for the first time a session ccmux never opened can
-be brought onto the current binary instead of keeping the `claude` it was
-dispatched with for ever.
+*Scope of the paneless pass* — `restart::headless_targets` selects live
+background Claude workers with a non-empty short id outside `Plan::held`.
 
 `claude respawn` preserves the short id and session UUID. `--bg --resume`
 can fork a running session, and `respawn --all` would bypass per-session
@@ -3181,47 +3166,15 @@ alone would have spawned nine background workers nobody asked for. Presence
 only: the value stays forbidden as an identity, and `model::Session::pid` is
 read solely through `has_worker()`.
 
-*Disjointness* — TWO SUBTRACTIONS, because the fleet is MACHINE-WIDE while
-every tmux record ccmux holds is scoped to its own session (R2, R3).
+*Workspace scope* — `Plan::held` excludes every session named by a live
+managed pane, including parked panes. It checks the short id and UUID so
+older maps with only a UUID still prevent duplicate restarts.
 
-* `Plan::held` — every session a LIVE ccmux pane in THIS workspace names,
-  respawned or not, keyed by BOTH the short id and the uuid. So no session
-  collects two acts for one restart, and a pane the footer calls `skipped`
-  really was left alone: being restarted behind the operator's back is not what
-  "skipped" means. The second key matters for a map entry written by a build
-  with no `short_id` field — without it, that pane's session would read as
-  paneless.
-* `agents::attached_ids` — every session a live `claude attach <id>` names
-  ANYWHERE ON THE MACHINE, read from `/proc/<pid>/cmdline`. `held` cannot see a
-  second ccmux workspace (`--session NAME`, `-L socket` are both documented), a
-  `claude attach` the operator ran by hand — even in ccmux's own window, where
-  it is in no `@ccmux_tab_map` — or an attach on another tmux server. Both
-  `claude stop` and `claude respawn` KILL that client: the pane prints
-  `Session <id> has exited.` and latches `@ccmux_detached`, and without this
-  subtraction the footer counted it `restarted`.
+The worker pass covers the machine. External clients do not affect eligibility.
+`claude respawn` disconnects them, and only this workspace's managed panes
+reconnect automatically.
 
-Neither implies the other, which is why there are two. A pane ccmux owns whose
-attach has already EXITED (parked by `Ctrl+Z`) has no client process left to
-find, so only `held` shields it; an attach outside this tmux session is in no
-map, so only `attached_ids` does.
-
-This is a READ-ONLY, flat argv match — argv[0]'s file name is `claude`, argv[1]
-is `attach`, argv[2] is the id — and it can only ever REFUSE to act. It is not
-§5.4's deleted /proc ancestry walk returning: no ppid chain, no `list-panes -a`,
-no resolving a session to a pane, and nothing it produces authorises touching a
-pane, a session or a process. R2 and R3 are untouched. What it cannot see is
-stated rather than assumed: an attach against a shared daemon on ANOTHER
-machine, one started in the instant after the scan, and a client launched
-through a wrapper whose argv[0] is neither `claude` nor `CCMUX_CLAUDE_BIN`'s own
-file name.
-
-*Blind* — a scan that could not RUN (`attached_ids` returns `None`: no readable
-`/proc`) is not a scan that found nobody. The paneless pass is skipped entirely and
-the footer says `paneless pass skipped`. The alternative is the fail-open
-reading, and the act it would have authorised is stopping every attach client
-on the machine.
-
-*No evidence, no plan* — the same rule one level up. `refresh_panes` keeps the
+*Pane inventory* — `refresh_panes` keeps the
 previous inventory when a tmux read fails, which is right for every drawing
 reader and wrong here: the process that runs this pass is a FRESH image whose
 previous inventory is EMPTY, so a failed `list-panes` or `list-windows` leaves a
@@ -3453,9 +3406,7 @@ it: `restarted 3 sidebars, 4 panes, 2 agents (1 busy, 1 skipped)`. Successes in
 the head, exceptions in one parenthesis, and every exception has its own word —
 `N failed` (a pane that did not come back), `N not restarted` (an unconfirmed upgrade),
 `N left stopped` (a failed restart with no confirmed worker), `N busy` (an agent deliberately left alone),
-`N skipped` (a pane deliberately left alone), and `paneless pass skipped` (a
-whole population ccmux could not see well enough to touch — not a count,
-because nothing was attempted). Those could have shared "failed"
+and `N skipped` (a pane deliberately left alone). Those could have shared "failed"
 and must not: a lost pane, a stale agent and a halted agent with nothing to
 resume it are three different problems, and only the last one needs the operator
 to act. When the tmux reads themselves failed there is no report at all, only

@@ -723,16 +723,6 @@ pub struct App {
     /// reads and pane reattachments to check ordering and error handling.
     pub agents_respawn: fn(&Session) -> Result<(), AgentsError>,
 
-    /// Seam for `agents::attached_ids`, the machine-wide "who has a client"
-    /// read that scopes the paneless population.
-    ///
-    /// A seam because the production one walks the REAL `/proc` — every
-    /// process on the operator's machine, their own live agents among them —
-    /// and because the property that matters is a refusal: a test must be able
-    /// to say "this session has an attach ccmux cannot see" and "the scan
-    /// could not run at all" without arranging either on the host.
-    pub agents_attached: fn() -> Option<BTreeSet<String>>,
-
     /// `AGENT_BUDGET`, as a field so a test can set it to zero and prove the
     /// pane pass survives an exhausted budget without sleeping for a minute.
     pub agent_budget: Duration,
@@ -853,7 +843,6 @@ impl App {
             dispatch: agents::dispatch_background,
             agents_poll: agents::poll,
             agents_respawn: agents::respawn,
-            agents_attached: agents::attached_ids,
             agent_budget: AGENT_BUDGET,
             respawn_width: restart::RESPAWN_WIDTH,
         }
@@ -3681,52 +3670,9 @@ impl App {
         (workers, true)
     }
 
-    /// The LIVE agents NOBODY HAS OPEN, restarted here.
-    ///
-    /// Run after the panes so the serial per-session polls never delay them.
-    ///
-    /// WHO IS IN SCOPE, and the second half of it is why this function reads
-    /// `/proc` at all. The fleet is MACHINE-WIDE; `Plan::held` is scoped to
-    /// ccmux's own tmux session (R2, R3). Subtracting only `held` therefore
-    /// classified as "paneless" every session held by a second ccmux
-    /// workspace, by a hand-run `claude attach`, or by any attach on another
-    /// tmux server — and `claude respawn` KILLS that client, leaving the
-    /// operator's other window parked on a dead session while this footer
-    /// counted it `restarted`. `agents::attached_ids` answers the question from
-    /// the process that actually dies.
-    ///
-    /// A SCAN THAT COULD NOT RUN IS NOT AN EMPTY SCAN. `None` skips the whole
-    /// sub-pass and sets `Agents::blind`, because the alternative is the
-    /// fail-open reading — absent evidence authorising the act — and here that
-    /// act is stopping every attach client on the machine.
-    ///
-    /// THE ENUMERATION POLL. The paned pass knows its ids from the plan; this
-    /// one cannot — a session with no pane is by definition not in any tmux
-    /// record, so the fleet itself is the only place the population exists.
-    /// One poll answers that, and then a re-poll runs before each target, so
-    /// the state is re-read immediately before every act. If that first poll
-    /// fails, nothing is counted: unlike
-    /// the paned pass, ccmux cannot name a single agent it missed, and inventing a
-    /// number for the footer would be worse than silence.
-    ///
-    /// WHAT A FAILED RESPAWN IS COUNTED AS, and it is not decided from the
-    /// error. `run_bounded` SIGKILLs the client at `RESPAWN_TIMEOUT` while the
-    /// daemon carries out the restart regardless, so an `Err` says nothing
-    /// about the worker — and the two outcomes it hides are the two words that
-    /// must never be swapped. One poll separates them, on `has_worker` and
-    /// nothing finer: NO WORKER is `left stopped`, the halt landed and nothing
-    /// will resume it, which is the one outcome of `R` an operator has to act
-    /// on; A WORKER is `not restarted`, whose documented meaning — that agent
-    /// is still running and ccmux could not change it — is true of it.
-    ///
-    /// The residual imprecision is deliberate and lies on the safe side: a
-    /// respawn that fully LANDED and lost only its report also shows a worker,
-    /// so it reads as `not restarted` and the operator may press `R` again,
-    /// which restarts an idle agent that was already fine. The reverse — a
-    /// halted agent filed under a word that says it is running — is the bug
-    /// this replaced, and it strands work silently. Nothing here reads `pid`'s
-    /// VALUE: `has_worker` is the only accessor, exactly as `Session::pid`
-    /// requires.
+    /// Restart live background workers outside the workspace pane map last,
+    /// so their per-session state checks never delay pane reattachment.
+    /// External clients disconnect when their worker restarts.
     fn restart_headless_agents(
         &self,
         plan: &restart::Plan,
@@ -3736,16 +3682,10 @@ impl App {
         if deadline.is_some_and(|d| Instant::now() >= d) {
             return;
         }
-        // BEFORE THE FLEET IS EVEN READ: without this, there is no population
-        // this function is entitled to compute.
-        let Some(attached) = (self.agents_attached)() else {
-            out.blind = true;
-            return;
-        };
         let Ok(fleet) = (self.agents_poll)() else {
             return;
         };
-        let targets = restart::headless_targets(&fleet.sessions, &plan.held, &attached);
+        let targets = restart::headless_targets(&fleet.sessions, &plan.held);
         for (i, t) in targets.iter().enumerate() {
             let left = targets.len() - i;
             if deadline.is_some_and(|d| Instant::now() >= d) {
@@ -5960,11 +5900,6 @@ mod tests {
             // Keep the test suite off the operator's real fleet.
             agents_poll: || panic!("unit test reached agents::poll"),
             agents_respawn: |_| panic!("unit test reached agents::respawn"),
-            // "SCANNED, AND NOBODY IS ATTACHED" is the ambient truth of a unit
-            // test — no `/proc`, no clients — so every test written before the
-            // attach guard sees the population it always saw. A test whose
-            // subject IS the guard says so by replacing this.
-            agents_attached: || Some(BTreeSet::new()),
             agent_budget: AGENT_BUDGET,
             respawn_width: 1,
         }
@@ -11508,12 +11443,6 @@ mod tests {
         /// nothing anywhere that would bring it back.
         static RESPAWN_AGENT_FAIL: std::cell::RefCell<BTreeSet<String>> =
             const { std::cell::RefCell::new(BTreeSet::new()) };
-        /// What `agents_attached` answers: `Some(ids)` for a scan that ran,
-        /// `None` for one that could not. Default `Some(empty)` — no clients —
-        /// so a test that does not mention the guard sees the fleet it always
-        /// saw.
-        static ATTACHED: std::cell::RefCell<Option<BTreeSet<String>>> =
-            const { std::cell::RefCell::new(None) };
     }
 
     /// The respawn seam, recording instead of shelling out. Thread-local, so
@@ -11580,22 +11509,6 @@ mod tests {
         RESPAWN_AGENT_FAIL.with(|f| {
             f.borrow_mut().insert(id.to_string());
         });
-    }
-
-    /// The attach-scan seam. `None` is a scan that could NOT run, which is a
-    /// different thing from one that found nobody.
-    fn fixture_attached() -> Option<BTreeSet<String>> {
-        ATTACHED.with(|a| a.borrow().clone())
-    }
-
-    /// Say who holds a live `claude attach`, anywhere on the machine.
-    fn attached(ids: &[&str]) {
-        ATTACHED.with(|a| *a.borrow_mut() = Some(ids.iter().map(|s| (*s).to_string()).collect()));
-    }
-
-    /// Say the scan itself could not run — no readable `/proc`.
-    fn attach_scan_fails() {
-        ATTACHED.with(|a| *a.borrow_mut() = None);
     }
 
     fn order() -> Vec<String> {
@@ -11665,7 +11578,6 @@ mod tests {
         a.respawn = recording_respawn;
         a.agents_poll = fixture_poll;
         a.agents_respawn = recording_agent_respawn;
-        a.agents_attached = fixture_attached;
         // Both mapped panes hold a session that is finished and idle, so the
         // fixture's default is "everything in scope is restartable" and a test
         // that cares about a busy agent says so by scripting its own fleet.
@@ -11683,8 +11595,6 @@ mod tests {
         ORDER.with(|o| o.borrow_mut().clear());
         RESPAWN_FAIL.with(|f| f.borrow_mut().clear());
         RESPAWN_AGENT_FAIL.with(|f| f.borrow_mut().clear());
-        // The fixture's ambient truth: the scan RAN and nobody is attached.
-        attached(&[]);
         agents::test_spawn::reset();
     }
 
@@ -12406,80 +12316,6 @@ mod tests {
         );
     }
 
-    /// THE REGRESSION TEST for a population scoped to ccmux's own tmux session
-    /// and subtracted from the whole machine's fleet.
-    ///
-    /// `Plan::held` is built from `list-windows`/`list-panes -s` inside
-    /// `cli.session` (R2, R3). A session held by a live pane of a SECOND ccmux
-    /// workspace — `--session NAME` and `-L socket` are both documented — or by
-    /// a `claude attach` the operator ran by hand in any window is in no map
-    /// this instance can read, so it used to read as paneless. `claude respawn`
-    /// KILLS that client: the other window printed `Session <id> has exited.`
-    /// and latched `@ccmux_detached`, while this footer counted the session
-    /// `restarted`.
-    ///
-    /// The client process is what dies, so the client process is the evidence.
-    #[test]
-    fn a_session_attached_outside_this_ccmux_is_never_restarted_headlessly() {
-        let mut a = app();
-        restartable(&mut a);
-        fleet(vec![Ok(vec![
-            bg("aaaaaaaa", "a", State::Done),
-            bg("bbbbbbbb", "b", State::Done),
-            live(bg("zzzzzzzz", "open in another ccmux window", State::Done)),
-        ])]);
-        // No ccmux pane of THIS session names it, and there never could be one.
-        attached(&["zzzzzzzz"]);
-
-        a.restart_others();
-
-        assert_eq!(
-            agents::test_spawn::joined(),
-            vec!["respawn aaaaaaaa", "respawn bbbbbbbb"],
-            "another window's live attach was about to be killed"
-        );
-        assert_eq!(
-            a.message.clone().unwrap_or_default_msg().0,
-            "restarted 2 sidebars, 2 panes, 2 agents",
-            "and it is not counted: this pass never had any business with it"
-        );
-    }
-
-    /// THE REGRESSION TEST for reading "the scan found nobody" out of "the scan
-    /// could not run".
-    ///
-    /// The attach evidence is the only thing standing between this pass and
-    /// every attach client on the machine, so an unavailable scan must stop
-    /// the paneless pass dead rather than authorise it. The pane pass is
-    /// untouched — that is what `R` was always for — and the footer says which
-    /// half did not happen, instead of a silence that reads as "there were
-    /// none".
-    #[test]
-    fn an_attach_scan_that_cannot_run_stops_the_paneless_pass() {
-        let mut a = app();
-        restartable(&mut a);
-        fleet(vec![Ok(vec![
-            bg("aaaaaaaa", "a", State::Done),
-            bg("bbbbbbbb", "b", State::Done),
-            live(bg("zzzzzzzz", "live and paneless", State::Done)),
-        ])]);
-        attach_scan_fails();
-
-        a.restart_others();
-
-        assert_eq!(
-            agents::test_spawn::joined(),
-            vec!["respawn aaaaaaaa", "respawn bbbbbbbb"],
-            "absent evidence authorised the act"
-        );
-        let panes: Vec<String> = recorded().into_iter().map(|(p, _)| p).collect();
-        assert_eq!(panes, vec!["%4", "%2", "%5"], "the pane pass is untouched: {panes:?}");
-        assert_eq!(
-            a.message.clone().unwrap_or_default_msg().0,
-            "restarted 2 sidebars, 2 panes, 2 agents (paneless pass skipped)"
-        );
-    }
-
     /// THE REGRESSION TEST for the fleet's fork branch, at the call site.
     ///
     /// `claude --bg --resume <sessionId>` exits 0 while starting a COPY of the
@@ -12871,17 +12707,16 @@ mod tests {
         ]);
         agent_respawn_fails("aaaaaaaa");
         agent_respawn_fails("bbbbbbbb");
-        attach_scan_fails();
 
         a.restart_others();
 
         assert_eq!(order(), vec![
             "poll", "respawn %4", "respawn-agent aaaaaaaa", "respawn %2",
-            "respawn-agent bbbbbbbb", "respawn %5", "poll",
+            "respawn-agent bbbbbbbb", "respawn %5", "poll", "poll",
         ]);
         assert_eq!(
             a.message.clone().unwrap_or_default_msg().0,
-            "restarted 2 sidebars, 2 panes, 0 agents (1 not restarted, 1 left stopped, paneless pass skipped)"
+            "restarted 2 sidebars, 2 panes, 0 agents (1 not restarted, 1 left stopped)"
         );
     }
 

@@ -246,18 +246,13 @@ passed alongside `--resume` does not set one — it triggers the fork branch abo
 buying the name back would cost a duplicated conversation. ccmux states the cost
 in the README instead (§8.11, *The agents*).
 
-**WHO IS ATTACHED: `/proc/<pid>/cmdline`, because the payload cannot say.**
-`claude agents --json` is machine-wide and carries no attached/client field
-(§1), while every tmux record ccmux holds is scoped to its own session — so
-"does anyone have this session open" has no answer inside either source. The
-attach CLIENT is a plain process with argv `["claude", "attach", "<id>"]`
-(observed live: six of them, one per ccmux pane the operator had open), and it
-is the thing `stop`/`respawn` kill. A flat scan of `/proc` for that argv shape
-therefore answers the question across ccmux workspaces, tmux servers and bare
-terminals alike. It is read-only, it can only make `R` refuse to act, and it is
-NOT §5.4's deleted ancestry walk: no ppid chain, no `list-panes -a`, no
-resolving a session to a pane. It cannot see an attach on another machine
-against a shared daemon.
+**WHO IS ATTACHED: the payload cannot say.** `claude agents --json` is
+machine-wide and carries no attached/client field (§1), while every tmux record
+ccmux holds is scoped to its own session. The attach CLIENT is a plain process
+with argv `["claude", "attach", "<id>"]` (observed live: six of them, one per
+ccmux pane the operator had open), and it is the thing `stop`/`respawn` kill.
+Only a process-table scan could find clients outside ccmux's own panes; `R`
+does not scan and disconnects them.
 
 **Agents go stale, and by a lot.** Measured on this host with 2.1.258 / 2.1.259 /
 2.1.260 installed and 2.1.260 current: of 7 live workers, 4 were on 2.1.251 and 1

@@ -25,19 +25,11 @@
 //! image is RUNNING is what licenses it to touch anyone else's pane. If the
 //! `exec` fails, nothing anywhere has been killed and this sidebar says so.
 //!
-//! A FOURTH population has no client at all: a live background worker nobody
-//! has open anywhere. `claude respawn <id>` swaps its worker with no terminal
-//! in it, so such a session need no longer keep its old `claude` for ever. It
-//! is scoped by LIVENESS — `Session::has_worker` — because a session with no
-//! worker is dormant rather than stale, and "restarting" it would start a
-//! process nobody asked for; and by ABSENCE OF A CLIENT from two readings,
-//! ccmux's own panes (`Plan::held`) and every `claude attach` on the machine
-//! (`agents::attached_ids`), because the fleet is machine-wide while every
-//! tmux record ccmux holds is scoped to its own session. See
-//! `headless_targets`.
+//! Live background workers outside this workspace's pane map also qualify.
+//! Respawning disconnects external clients. Only managed panes reconnect.
 //!
 //! This module owns the four questions that answer badly if guessed: WHICH
-//! panes may be respawned (`plan`, pure), WHICH clientless agents may be
+//! panes may be respawned (`plan`, pure), WHICH paneless agents may be
 //! restarted (`headless_targets`, pure), WHICH file to exec (`exe_path`),
 //! and whether that file actually RUNS (`probe`).
 
@@ -135,16 +127,6 @@ pub struct Plan {
     /// restart. A pane ccmux is leaving alone is still a pane, and its session
     /// stays the pane pass's business — being restarted behind the operator's
     /// back is not what "skipped" means.
-    ///
-    /// ONLY THIS TMUX SESSION'S PANES, which is why it is not the whole guard.
-    /// It is built from `list-windows`/`list-panes -s` scoped to `cli.session`
-    /// (R2, R3), so it cannot see a second ccmux workspace's pane, a
-    /// hand-run `claude attach` in any window, or another tmux server, while
-    /// the fleet `headless_targets` subtracts it from is machine-wide.
-    /// `agents::attached_ids` covers that gap from the client process itself;
-    /// this set covers what that one cannot — a pane ccmux owns whose attach
-    /// has already EXITED, which has no client process left to find and must
-    /// still not be adopted by the paneless pass.
     ///
     /// KEYED BY BOTH IDS, short and UUID, because a map entry written by a
     /// build with no `short_id` field still carries a `session_id` — without
@@ -288,92 +270,21 @@ pub fn agent_verdict(s: &Session) -> Verdict {
     }
 }
 
-/// THE HEADLESS POPULATION: live agents `R` can restart with no client at all.
-///
-/// `Plan::agent_ids` can only ever name sessions ccmux has open, because the
-/// only resume it had was the pane's own `claude attach`. That left a session
-/// ccmux never opened — or opened and closed — on the `claude` it was
-/// dispatched with forever, which is the gap this closes: `claude respawn <id>`
-/// swaps the worker with no client and no terminal (PROBE-FINDINGS §2).
-///
-/// FOUR CONDITIONS, and the first two are the ones that matter:
-///
-/// 1. **A LIVE WORKER** (`Session::has_worker`, i.e. `pid` present). This is
-///    the guard the whole feature stands on. On the operator's fleet, 9 of 16
-///    sessions carry `pid: null` — they are DORMANT, not stale: not running an
-///    old binary, not running at all. "Restarting" one would SPAWN a worker for
-///    a session that had none, so a single `R` would resurrect nine finished
-///    conversations into live processes nobody asked for — the exact opposite
-///    of the verb's job. Presence of `pid`, never its value: see
-///    `model::Session::pid` for why that distinction is not a dodge.
-/// 2. **NOBODY IS LOOKING AT IT**, from two independent readings, because the
-///    fleet is MACHINE-WIDE and every tmux record ccmux holds is scoped to its
-///    own tmux session:
-///
-///      * `held` — `Plan::held`, every session a live ccmux pane in THIS
-///        workspace names, respawned or not. A session a pane holds belongs to
-///        the pane population and to that one only, including the panes `R`
-///        deliberately leaves alone: the two sets are disjoint by construction,
-///        so no session collects two acts for one restart and a pane the footer
-///        calls `skipped` really was left alone.
-///      * `attached` — `agents::attached_ids`, every session a live
-///        `claude attach` client names ANYWHERE ON THE MACHINE. `held` cannot
-///        see a second ccmux workspace's pane, an attach the operator ran by
-///        hand, or another tmux server, and `claude respawn` kills the attach
-///        client of every one of them — leaving that pane parked on a dead
-///        session this pass then reported as `restarted`. The client process is
-///        the thing that dies, so the client process is the evidence.
-///
-///    Two sets rather than one because they answer different questions:
-///    `held` says "this is the pane pass's business" (a PARKED pane has no
-///    client left to find, and must still not be adopted here), `attached` says
-///    "this is somebody's terminal". Neither implies the other.
-/// 3. **THE COMMAND'S OWN SHAPE** — a background kind, because `respawn` names
-///    nothing else and an interactive session is somebody's terminal; and a
-///    non-empty short id, because `claude respawn` takes that and building
-///    `claude respawn ''` at all is the bug the fail-closed guard in
-///    `agents::respawn` exists to catch after the fact.
-///
-/// WHAT IS DELIBERATELY NOT HERE IS THE STATE RULE. `agent_verdict` is applied
-/// by the caller, at the re-poll immediately before each act and from the
-/// same function the paned population uses — a snapshot's state may report,
-/// never authorise. Baking it in here would decide the population from a
-/// listing already one round trip stale by the time the first respawn lands,
-/// and it would also make a working paneless agent INVISIBLE: it would drop out
-/// of the population instead of being counted `busy`, and the footer would go
-/// quiet about live agents `R` deliberately left on the old binary.
-///
-/// Liveness is filtered here AND re-checked there, and that asymmetry is the
-/// point: a dormant row must never enter the population at all, because every
-/// exception this pass reports is a claim that some agent is still running
-/// something old, and about a dormant session that claim is simply false.
-///
-/// Deduped by `session_id`, and ORDERED BY IT, so two runs of `R` against one
-/// fleet issue the same commands in the same order — the fleet's own row order
-/// is the CLI's and is not promised to be stable.
-///
-/// Pure, so every one of those refusals is testable without a `claude` and
-/// without a `/proc`.
-pub fn headless_targets(
-    sessions: &[Session],
-    held: &BTreeSet<String>,
-    attached: &BTreeSet<String>,
-) -> Vec<Headless> {
-    // BOTH IDS AGAINST BOTH SETS. A map entry written by a build with no
-    // `short_id` field carries only a `session_id`, and a hand-run
-    // `claude attach` carries only whichever id the operator typed, so a rule
-    // that checked one key would let the other shape through.
-    let claimed = |id: &str| held.contains(id) || attached.contains(id);
+/// Select live background workers outside this workspace's pane map.
+/// Check both keys because older maps may contain only the UUID. This also
+/// excludes parked panes. External clients disconnect on respawn.
+/// The caller rechecks liveness and state immediately before each respawn.
+pub fn headless_targets(sessions: &[Session], held: &BTreeSet<String>) -> Vec<Headless> {
     let mut seen: BTreeSet<&str> = BTreeSet::new();
     let mut out: Vec<Headless> = sessions
         .iter()
         .filter(|s| s.provider == Provider::Claude)
         .filter(|s| s.has_worker())
         .filter(|s| s.kind == Kind::Background)
-        .filter(|s| !claimed(s.session_id.as_str()))
+        .filter(|s| !held.contains(&s.session_id))
         .filter_map(|s| {
             let short = s.id.as_deref().filter(|i| !i.is_empty())?;
-            if claimed(short) || !seen.insert(s.session_id.as_str()) {
+            if held.contains(short) || !seen.insert(s.session_id.as_str()) {
                 return None;
             }
             Some(Headless {
@@ -552,19 +463,6 @@ pub struct Agents {
     /// A respawn failed and verification found no worker or could not run.
     /// The operator can check the session and resume it with Enter.
     pub stranded: usize,
-    /// THE PANELESS PASS DID NOT RUN, because ccmux could not establish who is
-    /// attached to what (`agents::attached_ids` answered `None`: no readable
-    /// `/proc`).
-    ///
-    /// Not a count, and deliberately not folded into one. Nothing was
-    /// attempted, so no agent is owed a number; what the operator needs to know
-    /// is that the population was not looked at rather than found empty. `R`'s
-    /// pane pass ran normally and its counts are exactly as truthful as ever.
-    ///
-    /// The alternative was to run the pass on `held` alone, and that is the
-    /// fail-open reading this flag exists to refuse: absent evidence would have
-    /// authorised stopping every attach client on the machine.
-    pub blind: bool,
 }
 
 impl Agents {
@@ -599,20 +497,8 @@ pub struct Report {
 /// for a restart of the session and wants to read what happened to it, not a
 /// census of which mechanism did what.
 ///
-/// SUCCESSES IN THE HEAD, EXCEPTIONS IN THE PARENTHESIS, and every exception
-/// gets its own word: `failed` is a pane that did not come back, `not
-/// restarted` an agent still on the old binary, `left stopped` an agent that
-/// was stopped and that nothing came back to resume, `busy` an agent
-/// deliberately left alone, `skipped` a pane deliberately left alone, and
-/// `paneless pass skipped` a whole population ccmux could not see well enough
-/// to touch. They could have shared the word "failed" and must not: "a pane is
-/// gone", "an agent kept its version" and "an agent is halted with nothing to
-/// resume it" are three different problems with three different answers, and
-/// only the last one needs the operator to do something.
-///
-/// The agent clause is omitted entirely when the pass had nothing to say —
-/// no session ccmux opened was in scope — so a session with no Claude panes
-/// reads exactly as it did before agents were part of `R`.
+/// Report worker and pane failures separately. Omit the agent count when
+/// neither pass had any workers to report.
 ///
 /// Sized for the 28-column default: one sidebar and up to nine panes
 /// (`restarted 1 sidebar, 9 panes`) is 28 columns and fits one row; two
@@ -650,12 +536,6 @@ pub fn note(r: &Report) -> String {
     }
     if r.skipped > 0 {
         ex.push(format!("{} skipped", r.skipped));
-    }
-    // Not a count: nothing was attempted, so there is no number to give. It is
-    // in the exception list because it is an exception — the operator asked for
-    // every agent and got only the paned ones.
-    if r.agents.blind {
-        ex.push("paneless pass skipped".to_string());
     }
     if !ex.is_empty() {
         s.push_str(&format!(" ({})", ex.join(", ")));
@@ -1372,17 +1252,11 @@ mod tests {
         ids.iter().map(|s| (*s).to_string()).collect()
     }
 
-    /// The other subtraction: every session a live `claude attach` names,
-    /// wherever on the machine it is running. Same shape as `held` and a
-    /// separate argument, because they answer different questions.
-    fn attached(ids: &[&str]) -> BTreeSet<String> {
-        ids.iter().map(|s| (*s).to_string()).collect()
-    }
 
     /// `headless_targets` with nothing subtracted, for the tests whose subject
     /// is some OTHER refusal.
     fn targets_of(fleet: &[Session]) -> Vec<Headless> {
-        headless_targets(fleet, &held(&[]), &attached(&[]))
+        headless_targets(fleet, &held(&[]))
     }
 
     fn shorts(t: &[Headless]) -> Vec<&str> {
@@ -1422,8 +1296,8 @@ mod tests {
         }
     }
 
-    /// The population the feature exists for: a live worker, no client
-    /// anywhere, a restartable state. Both ids come back — `claude respawn`
+    /// The population the feature exists for: a live worker, no local pane,
+    /// a restartable state. Both ids come back — `claude respawn`
     /// takes the short one, and the uuid is what dedupes and orders the
     /// population and matches it against `Plan::held`.
     #[test]
@@ -1451,15 +1325,15 @@ mod tests {
     fn a_session_a_ccmux_pane_holds_is_never_a_headless_target() {
         let fleet = [live(sess("aaaaaaaa", Some(State::Done), Status::Idle))];
         assert!(
-            headless_targets(&fleet, &held(&["aaaaaaaa"]), &attached(&[])).is_empty(),
+            headless_targets(&fleet, &held(&["aaaaaaaa"])).is_empty(),
             "held by short id"
         );
         assert!(
-            headless_targets(&fleet, &held(&["aaaaaaaa-uuid"]), &attached(&[])).is_empty(),
+            headless_targets(&fleet, &held(&["aaaaaaaa-uuid"])).is_empty(),
             "held by uuid — the key a `short_id`-less map entry has"
         );
         assert_eq!(
-            shorts(&headless_targets(&fleet, &held(&["bbbbbbbb", "sid-b"]), &attached(&[]))),
+            shorts(&headless_targets(&fleet, &held(&["bbbbbbbb", "sid-b"]))),
             vec!["aaaaaaaa"],
             "some OTHER pane's session must not shield this one"
         );
@@ -1542,56 +1416,6 @@ mod tests {
         assert_eq!(shorts(&targets_of(&fleet)), vec!["aaaaaaaa", "bbbbbbbb"]);
     }
 
-    /// THE REGRESSION TEST for the fail-open reading of ccmux's own tmux
-    /// scope. `Plan::held` is built from `list-windows`/`list-panes -s` inside
-    /// `cli.session` (R2, R3); the fleet it is subtracted from is every agent
-    /// on the machine. So a session held by a live pane of a SECOND ccmux
-    /// workspace, or by a `claude attach` the operator ran by hand in any
-    /// window, is absent from `held` and used to read as paneless — and
-    /// `claude respawn` kills that client, parking the other window on a dead
-    /// session while this pass counted it `restarted`.
-    ///
-    /// The client process is the thing that dies, so the client process is the
-    /// evidence: `agents::attached_ids` names it wherever it runs.
-    #[test]
-    fn a_session_an_attach_client_holds_anywhere_is_never_a_headless_target() {
-        let fleet = [live(sess("aaaaaaaa", Some(State::Done), Status::Idle))];
-        assert_eq!(shorts(&targets_of(&fleet)), vec!["aaaaaaaa"], "the fixture is in scope");
-        assert!(
-            headless_targets(&fleet, &held(&[]), &attached(&["aaaaaaaa"])).is_empty(),
-            "another window's live `claude attach` was about to be killed"
-        );
-        // A human may paste either id at `claude attach`, so both keys count.
-        assert!(
-            headless_targets(&fleet, &held(&[]), &attached(&["aaaaaaaa-uuid"])).is_empty(),
-            "attached by uuid"
-        );
-        assert_eq!(
-            shorts(&headless_targets(&fleet, &held(&[]), &attached(&["bbbbbbbb"]))),
-            vec!["aaaaaaaa"],
-            "somebody else's attach must not shield this one"
-        );
-    }
-
-    /// The two subtractions are INDEPENDENT, which is the reason there are two.
-    /// A pane ccmux owns whose attach has already exited (parked by `Ctrl+Z`)
-    /// has no client process left to find, so only `held` can shield it; an
-    /// attach outside this tmux session is in no map, so only `attached` can.
-    /// Collapsing them into one set would drop whichever shape the survivor
-    /// could not express.
-    #[test]
-    fn held_and_attached_each_cover_what_the_other_cannot() {
-        let fleet = [
-            live(sess("aaaaaaaa", Some(State::Done), Status::Idle)),
-            live(sess("bbbbbbbb", Some(State::Done), Status::Idle)),
-        ];
-        assert_eq!(
-            shorts(&headless_targets(&fleet, &held(&["aaaaaaaa"]), &attached(&["bbbbbbbb"]))),
-            Vec::<&str>::new(),
-            "one shielded by ccmux's own record, the other by its live client"
-        );
-    }
-
     /// `Plan::held` is what makes the two populations disjoint, so it has to
     /// cover the arms `plan` does NOT target as well as the one it does: a
     /// pane parked after `Ctrl+Z` and a pane whose entry has no short id are
@@ -1658,7 +1482,7 @@ mod tests {
             })
             .collect();
         assert_eq!(
-            shorts(&headless_targets(&fleet, &p.held, &attached(&[]))),
+            shorts(&headless_targets(&fleet, &p.held)),
             vec!["dddddddd"]
         );
     }
@@ -1758,7 +1582,6 @@ mod tests {
                     busy: 2,
                     failed: 3,
                     stranded: 5,
-                    blind: false,
                 },
             }),
             concat!(
@@ -1767,29 +1590,6 @@ mod tests {
             )
         );
         // THE POPULATION THAT WAS NOT LOOKED AT. It is not a count — nothing
-        // was attempted — and it must not read as one: the pane pass's own
-        // numbers stay exactly what they were, and the operator is told that
-        // the paneless half did not run rather than being left to infer it
-        // from a silence that looks like "there were none".
-        assert_eq!(
-            note(&Report {
-                sidebars: 1,
-                panes: 2,
-                agents: Agents { restarted: 2, blind: true, ..Agents::default() },
-                ..Report::default()
-            }),
-            "restarted 1 sidebar, 2 panes, 2 agents (paneless pass skipped)"
-        );
-        // And on its own, with no agent pass to speak of at all.
-        assert_eq!(
-            note(&Report {
-                sidebars: 1,
-                panes: 0,
-                agents: Agents { blind: true, ..Agents::default() },
-                ..Report::default()
-            }),
-            "restarted 1 sidebar, 0 panes (paneless pass skipped)"
-        );
     }
 
     /// The kernel's marker for a replaced binary, which is what `current_exe()`
@@ -2000,11 +1800,11 @@ mod tests {
             assert!(!codex.has_worker());
             assert_eq!(agent_verdict(&codex), Verdict::NotRunning);
             for fleet in [vec![codex.clone(), claude.clone()], vec![claude.clone(), codex.clone()]] {
-                let targets = headless_targets(&fleet, &BTreeSet::new(), &BTreeSet::new());
+                let targets = headless_targets(&fleet, &BTreeSet::new());
                 assert_eq!(targets.len(), 1);
                 assert_eq!(targets[0].session_id, claude.session_id);
             }
-            assert!(headless_targets(&[codex], &BTreeSet::new(), &BTreeSet::new()).is_empty());
+            assert!(headless_targets(&[codex], &BTreeSet::new()).is_empty());
         }
     }
 
