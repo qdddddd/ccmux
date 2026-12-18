@@ -62,13 +62,13 @@ Verified directly rather than inferred: a `done` session's own worker was ended
 status: "idle"` -> `pid: null, status` absent, with `state` still `done`. The
 same shape the 9 dormant rows are in.
 
-This is what `R`'s paneless population is scoped on (SPEC §8.11). A rule that
+This is what `RR`'s paneless population is scoped on (SPEC §8.11). A rule that
 looked only at `state` would have called all 14 idle-or-done rows restartable
 and, on one keypress, SPAWNED nine workers for sessions that had none — the
 opposite of what the verb is for. `model::Session::pid` is therefore an
 `Option` read only through `has_worker()`, and the crate reads the value
 nowhere. That includes the one place it would have been tempting: when a
-`claude respawn` returns an error, `R` polls and asks `has_worker()` whether the
+`claude respawn` returns an error, `RR` polls and asks `has_worker()` whether the
 halt landed — never whether the pid CHANGED, which would have been the
 forbidden reading arriving through the back door for the sake of one footer
 word.
@@ -77,9 +77,8 @@ word.
 `claude attach` neither creates a `pid` nor changes one, and `claude agents
 --json` carries no field at all that says a session has a client attached
 (the row is exactly `id, cwd, kind, startedAt, sessionId, name, state, status,
-pid` — checked 2026-09-09, 18 rows). So "is anyone looking at this session"
-cannot be answered from the payload, and `R` answers it from the client process
-instead — see §2, *who is attached*.
+pid` — checked 2026-09-09, 18 rows). Both restart commands ignore external
+attachments (see §2, *who is attached*).
 
 **`state` and `status` are two INDEPENDENT axes. Do not infer either from the
 other.** It is tempting to read `blocked` and `waiting` as two spellings of one
@@ -251,8 +250,7 @@ machine-wide and carries no attached/client field (§1), while every tmux record
 ccmux holds is scoped to its own session. The attach CLIENT is a plain process
 with argv `["claude", "attach", "<id>"]` (observed live: six of them, one per
 ccmux pane the operator had open), and it is the thing `stop`/`respawn` kill.
-Only a process-table scan could find clients outside ccmux's own panes; `R`
-does not scan and disconnects them.
+`R` and `RR` disconnect external clients when they restart a worker.
 
 **Agents go stale, and by a lot.** Measured on this host with 2.1.258 / 2.1.259 /
 2.1.260 installed and 2.1.260 current: of 7 live workers, 4 were on 2.1.251 and 1

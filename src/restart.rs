@@ -1,4 +1,4 @@
-//! `R` — restart the ccmux binaries in place (SPEC §8.11).
+//! `RR` — restart the ccmux binaries in place (SPEC §8.11).
 //!
 //! Three populations of process run under one ccmux session, and only one of
 //! them can be restarted the cheap way:
@@ -40,7 +40,7 @@ use std::time::{Duration, Instant};
 use crate::model::{Group, Kind, Provider, Session, State};
 use crate::tmux::{PaneEntry, PaneId, PaneInfo, TabInfo};
 
-/// The env var that tells a fresh sidebar it is the second half of an `R`, and
+/// The env var that tells a fresh sidebar it is the second half of an `RR`, and
 /// so must finish the job by respawning everything this image could not.
 ///
 /// Its VALUE is the pid of the process that set it, and that is what makes the
@@ -57,7 +57,7 @@ pub fn handoff_token() -> String {
     std::process::id().to_string()
 }
 
-/// Is this image the one an `R` in this very process `exec`d into? Only then
+/// Is this image the one an `RR` in this very process `exec`d into? Only then
 /// may it respawn other panes — see the module header on ordering.
 pub fn is_handoff() -> bool {
     handoff_matches(std::env::var(HANDOFF_ENV).ok().as_deref())
@@ -95,7 +95,7 @@ pub struct Target {
     pub role: Role,
 }
 
-/// Everything `R` will touch, and everything it deliberately will not.
+/// Everything `RR` will touch, and everything it deliberately will not.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Plan {
     /// In window order, sidebar before that window's Claude panes.
@@ -117,7 +117,7 @@ pub struct Plan {
     pub pi: usize,
     pub agy: usize,
     /// EVERY SESSION A LIVE CCMUX PANE NAMES, respawned or not — the line
-    /// between `R`'s two agent populations.
+    /// between `RR`'s two agent populations.
     ///
     /// `agent_ids()` is the panes about to re-attach; this is the wider set
     /// that includes the ones deliberately left alone (parked after `Ctrl+Z`,
@@ -160,10 +160,10 @@ impl Plan {
     }
 }
 
-/// THE STATE RULE: what `R` does about this session's agent, and why.
+/// THE STATE RULE: what `RR` does about this session's agent, and why.
 ///
 /// Three answers, because there are three different things to say. `Restart`
-/// is a running worker on a stale binary. `Busy` is a running worker `R`
+/// is a running worker on a stale binary. `Busy` is a running worker `RR`
 /// deliberately leaves on its stale binary. `NotRunning` is neither — there is
 /// no worker, so there is nothing to bring onto the new binary and nothing to
 /// report as an exception either.
@@ -175,7 +175,7 @@ impl Plan {
 /// FIRST, it is what the screen says. The sidebar files every session under one
 /// of four headings, and this reads the same verdict from the same function
 /// (`Session::group`) that drew the heading. An operator looking at two rows
-/// under Working and pressing `R` gets `2 busy` in the footer, and can point at
+/// under Working and pressing `RR` gets `2 busy` in the footer, and can point at
 /// the two rows that account for it. A private rule here — a state whitelist,
 /// say — would produce counts that cannot be explained from the screen.
 ///
@@ -192,26 +192,26 @@ impl Plan {
 /// `Session::group` answers Blocked from either axis AT EVERY STATE THAT IS
 /// STILL RUNNING. Reading `state` alone would stop a session that is sitting on
 /// a permission prompt, mid-task, with a half-applied edit on disk — which is
-/// precisely the interruption `R` exists to avoid. The same belt covers a CLI
+/// precisely the interruption `RR` exists to avoid. The same belt covers a CLI
 /// that invents a new busy-ish word: an unmodelled state with `status: "busy"`
 /// groups as Working and is skipped.
 ///
 /// **NOT RUNNING: `state: "stopped"`, and it is checked BEFORE the group.**
 /// This is the one place the rule has to see past `Group`, because
 /// `Session::group` maps `Done` AND `Stopped` to the same `Completed` heading
-/// — correctly, they are both terminal — while `R` must treat them opposite
+/// — correctly, they are both terminal — while `RR` must treat them opposite
 /// ways. A `done` session's worker is up and idle; a `stopped` session's worker
 /// is GONE, `claude stop` having taken it. So the group cannot answer this one
 /// on its own, and reading it alone is what made a single `Ctrl+X` reversible
 /// by a keypress named "restart": the operator stopped a session on purpose,
-/// pressed `R` for an unrelated upgrade, and got it back running.
+/// pressed `RR` for an unrelated upgrade, and got it back running.
 ///
 /// It is a refusal on both counts, which is why it needs no other argument. A
 /// stopped session is not on the old binary — it is on no binary — so there is
-/// nothing here for `R` to refresh; and stopping it again would be a no-op
+/// nothing here for `RR` to refresh; and stopping it again would be a no-op
 /// while resuming it would be an un-stop the operator never asked for. Exactly
 /// the same reasoning refuses a `pid: null` row in the headless population
-/// (`headless_targets`): both are the one rule "`R` restarts RUNNING workers",
+/// (`headless_targets`): both are the one rule "`RR` restarts RUNNING workers",
 /// read off the two different fields that can say a worker is absent.
 ///
 /// The ordering is load-bearing in one direction only: `Stopped` is tested
@@ -221,7 +221,7 @@ impl Plan {
 /// now rather than by the terminal-exclusion rule, and to the same end.
 ///
 /// **BUSY: Working or Blocked.** A worker that IS running, deliberately left on
-/// its old version until it finishes. The intended trade, and what keeps `R`
+/// its old version until it finishes. The intended trade, and what keeps `RR`
 /// safe to press at any moment.
 ///
 /// WHERE THE BELT STOPS, exactly, and it is not "nowhere": a `done` row
@@ -242,7 +242,7 @@ impl Plan {
 /// groups as Idle and is restarted. That is deliberate — it is where every
 /// other verb in ccmux files it, `Ctrl+X` included, and `note_drift` is already
 /// shouting about the word. Inventing a stricter private rule here would make
-/// `R` disagree with the heading the operator is reading.
+/// `RR` disagree with the heading the operator is reading.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
     /// Replace the idle worker with `claude respawn <id>`.
@@ -316,7 +316,7 @@ pub struct Headless {
 ///   * it appears in some window's `@ccmux_tab_map` and is still live AND is
 ///     still running the attach that put it there.
 ///
-/// That last clause is not a refinement, it is the whole difference between `R`
+/// That last clause is not a refinement, it is the whole difference between `RR`
 /// and a data-loss bug. A Claude pane now outlives its attach: `Ctrl+Z` exits
 /// `claude attach` and the pane command parks the pane on its resume prompt, or
 /// hands it on to the operator's shell from there (`agents::attach_pane_cmd`),
@@ -381,7 +381,7 @@ pub fn plan(tabs: &[TabInfo], panes: &[PaneInfo], me: Option<&PaneId>) -> Plan {
             out.sidebars += 1;
         }
 
-        // `BTreeMap`, so the order is deterministic and two runs of `R` issue
+        // `BTreeMap`, so the order is deterministic and two runs of `RR` issue
         // the same commands in the same order.
         for (raw, entry) in &tab.map.panes {
             if entry.provider != Provider::Claude {
@@ -441,7 +441,7 @@ pub fn plan(tabs: &[TabInfo], panes: &[PaneInfo], me: Option<&PaneId>) -> Plan {
 ///
 /// Four buckets, and the line between them is what the operator can act on:
 /// `restarted` needs nothing, `busy` needs only patience, `failed` may need a
-/// human, and `stranded` DEFINITELY does — it is the one state `R` can leave
+/// human, and `stranded` DEFINITELY does — it is the one state `RR` can leave
 /// behind that does not fix itself.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Agents {
@@ -449,7 +449,7 @@ pub struct Agents {
     pub restarted: usize,
     /// Deliberately left on the old binary because the row was under Working or
     /// Blocked. THE INTENDED TRADE, not a failure: a busy agent keeps its
-    /// version until it finishes, and `R` stays safe to press at any moment.
+    /// version until it finishes, and `RR` stays safe to press at any moment.
     ///
     /// A RUNNING worker, always. A session that is `stopped`, and a paneless
     /// one with no `pid`, are counted here — and anywhere — NOT AT ALL: they
@@ -472,7 +472,7 @@ impl Agents {
     }
 }
 
-/// Everything one `R` did, as the restarted sidebar counts it.
+/// Everything one `RR` did, as the restarted sidebar counts it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Report {
     /// Sidebars restarted, INCLUDING this process — it restarted first, by the
@@ -559,7 +559,7 @@ fn plural(n: usize, word: &str) -> String {
 /// WHICH FILE TO EXEC — the one thing in this feature that fails silently if it
 /// is got wrong.
 ///
-/// `R` exists for the moment after `cargo install` replaced the binary, and
+/// `RR` exists for the moment after `cargo install` replaced the binary, and
 /// `cargo install` replaces it by RENAMING a new file over the old path. The
 /// old inode then has no name, and every "where am I" answer the kernel offers
 /// is about that dead inode. Measured, on this machine, in a process whose
@@ -573,7 +573,7 @@ fn plural(n: usize, word: &str) -> String {
 /// ```
 ///
 /// So `current_exe()` — the obvious choice, and the one `sidebar_command` uses
-/// at LAUNCH time where it is correct — would make `R` either fail outright or,
+/// at LAUNCH time where it is correct — would make `RR` either fail outright or,
 /// through `/proc/self/exe`, restart the very binary the operator just
 /// replaced while reporting success. argv[0] is a PATH, resolved fresh by the
 /// kernel at exec time, which is exactly the semantics this needs.
@@ -645,9 +645,9 @@ fn which(name: &Path) -> Option<PathBuf> {
 }
 
 /// WHETHER THE CANDIDATE ACTUALLY RUNS — the question `runnable` cannot answer
-/// and the one `R` bets the session on.
+/// and the one `RR` bets the session on.
 ///
-/// An execute bit is not an `execve`. The whole point of `R` is that the file
+/// An execute bit is not an `execve`. The whole point of `RR` is that the file
 /// at that path was replaced by something the operator installed seconds ago,
 /// and "it is a file, and it is executable" is true of a truncated download, a
 /// wrong-architecture ELF, a script whose interpreter is not installed and a
@@ -752,7 +752,7 @@ pub struct Pending {
     pub exe: PathBuf,
 }
 
-/// How many `claude respawn` calls `R` runs at once. Each is a ~155 MB `claude`
+/// How many `claude respawn` calls `RR` runs at once. Each is a ~155 MB `claude`
 /// process, so 6 caps the burst near 1 GB; raise it only with that in mind.
 pub const RESPAWN_WIDTH: usize = 6;
 
@@ -911,7 +911,7 @@ mod tests {
     }
 
     /// THE SAFETY TEST. `%3` is in no map and is no window's marker — it is the
-    /// operator's own pane, in ccmux's own window, and `R` must not so much as
+    /// operator's own pane, in ccmux's own window, and `RR` must not so much as
     /// name it.
     #[test]
     fn an_unmanaged_pane_is_never_a_restart_target() {
@@ -961,7 +961,7 @@ mod tests {
     }
 
     /// This process restarts by `exec`, so its own pane must never appear in
-    /// the respawn list — a respawn would kill the process mid-`R`.
+    /// the respawn list — a respawn would kill the process mid-`RR`.
     #[test]
     fn my_own_pane_is_excluded_from_the_respawn_list() {
         let panes = vec![pane("%1", "@1"), pane("%2", "@1")];
@@ -1075,7 +1075,7 @@ mod tests {
 
     /// A sidebar is restarted on the marker, not on the map, so the latch — a
     /// PANE option a Claude pane writes about itself — can never reach one. If
-    /// it somehow did, `R` would stop being able to restart the sidebar that
+    /// it somehow did, `RR` would stop being able to restart the sidebar that
     /// runs it.
     #[test]
     fn the_latch_is_read_only_for_mapped_claude_panes() {
@@ -1177,7 +1177,7 @@ mod tests {
     /// `stopped` is refused at EVERY status, including the two where the group
     /// alone would have said yes. It is the one verdict the heading cannot
     /// supply — `Done` and `Stopped` share the Completed heading and want
-    /// opposite answers — and it is the whole of the change that stopped `R`
+    /// opposite answers — and it is the whole of the change that stopped `RR`
     /// un-stopping a session the operator stopped on purpose.
     ///
     /// The row the rule deliberately does NOT reach is here too, spelled out
@@ -1240,7 +1240,7 @@ mod tests {
         }
     }
 
-    // ── the headless population (`R`'s live paneless agents) ───────────────
+    // ── the headless population (`RR`'s live paneless agents) ───────────────
 
     /// The same row WITH a worker. The value is never read, only its presence,
     /// so the number is deliberately not a plausible pid.
@@ -1269,7 +1269,7 @@ mod tests {
     /// Of the 16 sessions in the operator's fleet, 9 carry `pid: null`. They
     /// are FINISHED — not running an old `claude`, not running anything — and
     /// `claude respawn` on one does not restart it, it STARTS it (measured,
-    /// PROBE-FINDINGS §2). A rule that scoped on state alone would have turned one `R`
+    /// PROBE-FINDINGS §2). A rule that scoped on state alone would have turned one `RR`
     /// into nine background workers the operator never asked for, and it would
     /// have looked exactly like the feature working.
     ///
@@ -1348,7 +1348,7 @@ mod tests {
     /// enumeration is already stale by the time the first respawn lands, and only
     /// the reading that authorises an act may decide it. And a working
     /// paneless agent that dropped out of the population would be invisible
-    /// rather than `busy`: the footer would go quiet about a live agent `R`
+    /// rather than `busy`: the footer would go quiet about a live agent `RR`
     /// left on the old binary.
     ///
     /// Blocked is checked from EITHER axis here too — the shape that has
@@ -1405,7 +1405,7 @@ mod tests {
         assert!(targets_of(&[blank]).is_empty());
     }
 
-    /// Deterministic order and one entry per session, so two runs of `R`
+    /// Deterministic order and one entry per session, so two runs of `RR`
     /// against one fleet issue the same commands in the same order — the row
     /// order the CLI hands back is not promised to be stable.
     #[test]
@@ -1514,7 +1514,7 @@ mod tests {
 
     /// THE AGENT CLAUSE. It appears only when the agent pass had something to
     /// say, so a session with no Claude panes reads exactly as it did before
-    /// `R` learned about agents — and every exception gets its own word, so a
+    /// `RR` learned about agents — and every exception gets its own word, so a
     /// pane that did not come back is never confused with an agent left on the
     /// old binary.
     #[test]
@@ -1616,7 +1616,7 @@ mod tests {
 
     /// `is_file()` is not enough for `exe_path` to pick a candidate: a
     /// mode-644 file of the right name on `$PATH` would win the lookup and
-    /// resolve `R` to something that cannot be `exec`d at all.
+    /// resolve `RR` to something that cannot be `exec`d at all.
     #[test]
     fn a_readable_but_not_executable_file_is_not_a_binary() {
         let dir = std::env::temp_dir().join(format!("ccmux-runnable-{}", std::process::id()));

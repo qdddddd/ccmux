@@ -29,7 +29,7 @@ use crate::tmux::{
     TmuxError, WindowId,
 };
 
-/// Ceiling on `R`'s WHOLE agent pass, across every session in scope.
+/// Ceiling on `RR`'s WHOLE agent pass, across every session in scope.
 ///
 /// One start deadline covers both passes. Paned calls run up to
 /// `restart::RESPAWN_WIDTH` at once and share a verification poll on error.
@@ -401,7 +401,7 @@ pub struct OpenPane {
     /// session it opened — indefinitely, with the operator working in it. The
     /// map still owns that pane, and must: `x` is the only way ccmux can close
     /// what ccmux opened. But everything that means "this session is ON SCREEN"
-    /// — `ui::is_open`'s `▌`, the tab badge, `Enter`'s jump, and `R`'s licence
+    /// — `ui::is_open`'s `▌`, the tab badge, `Enter`'s jump, and `RR`'s licence
     /// to respawn — has to read this flag, not mere membership, or the sidebar
     /// keeps pointing at a shell.
     ///
@@ -553,7 +553,7 @@ pub struct App {
     pub width_opt: Option<u16>,
     /// `w`'s full width, measured once at the keypress and held until the
     /// next `w`. This process's only: `@ccmux_width` is session-wide and
-    /// would widen every tab's sidebar, and `R` starts it over at `None`.
+    /// would widen every tab's sidebar, and `RR` starts it over at `None`.
     pub width_override: Option<u16>,
     /// The narrow layout (§13): its threshold, whether the window is in it,
     /// and the wide layout its way in records.
@@ -670,20 +670,23 @@ pub struct App {
     /// wrong for the one decision that turns on ABSENCE. `Plan::held` is built
     /// from the tab maps, so an unread `list-windows` empties it — and an
     /// empty `held` is indistinguishable, to `headless_targets`, from a fleet
-    /// no pane holds. `R` therefore refuses to plan at all without both reads:
+    /// no pane holds. `RR` therefore refuses to plan at all without both reads:
     /// see `restart_others`.
     pub tabs_fresh: bool,
 
     pub should_quit: bool,
 
-    /// `R`'s decision, made and consumed within one keypress: a binary that has
+    /// Deadline and row at the first `R`. Even an empty list accepts `RR`.
+    pub restart_press: Option<(Instant, Option<Session>)>,
+
+    /// `RR`'s decision, made and consumed within one keypress: a binary that has
     /// been resolved and PROVEN to run, waiting for `main::event_loop` to hand
     /// this process's image over to it on `Action::Restart`. No pane has been
     /// killed at this point — that is the next image's job.
     pub pending_restart: Option<restart::Pending>,
 
     /// Seam for `tmux::respawn_pane`, for the same reason `dispatch` is one:
-    /// `R` is the one verb whose whole job is killing processes in panes, and
+    /// `RR` is the one verb whose whole job is killing processes in panes, and
     /// a hermetic test of WHICH panes it picks must be able to run it without
     /// a tmux server. Production (`App::new`) points it at the real command.
     pub respawn: fn(&str, &PaneId, &str) -> Result<(), TmuxError>,
@@ -698,7 +701,7 @@ pub struct App {
 
     /// Seam for `restart::probe`. The real one SPAWNS the candidate binary,
     /// and in a unit test the candidate is the test harness — `--version` is
-    /// not a thing libtest answers, so every `R` test would exercise the
+    /// not a thing libtest answers, so every `RR` test would exercise the
     /// refusal path and nothing else. Production points it at the real probe.
     pub probe: fn(&Path) -> Result<(), String>,
 
@@ -710,7 +713,7 @@ pub struct App {
     /// already resolved to `claude`.
     pub dispatch: fn(Provider, &str, &str) -> Result<Option<String>, AgentsError>,
 
-    /// Seam for `agents::poll`, shared by the tick and `R`'s agent pass.
+    /// Seam for `agents::poll`, shared by the tick and `RR`'s agent pass.
     ///
     /// It is a seam for the same reason `respawn` is: the pass decides WHICH
     /// live agents to restart, and a hermetic test of that decision must be able
@@ -836,6 +839,7 @@ impl App {
 
             should_quit: false,
 
+            restart_press: None,
             pending_restart: None,
             respawn: tmux::respawn_pane,
             kill_pane: tmux::kill_pane,
@@ -1455,6 +1459,9 @@ impl App {
     /// THE keymap. Full dispatch table in §8. Pure with respect to the
     /// terminal: it may shell out, but it never touches stdout.
     pub fn on_key(&mut self, key: KeyEvent) -> Action {
+        if key.code != KeyCode::Char('R') || key.modifiers.contains(KeyModifiers::CONTROL) {
+            self.restart_press = None;
+        }
         // A keypress is a human at the keyboard, which is the strongest
         // evidence the sidebar has that it is being read. Collapse the idle
         // ladder: whatever it had grown to, the next tick is back on
@@ -1616,6 +1623,7 @@ impl App {
     /// and Prompt take it as literal text, with control characters stripped so
     /// an embedded newline cannot submit anything.
     pub fn on_paste(&mut self, text: &str) -> Action {
+        self.restart_press = None;
         let clean: String = text.chars().filter(|c| !c.is_control()).collect();
         if clean.is_empty() {
             return Action::None;
@@ -2871,7 +2879,7 @@ impl App {
         {
             return Some("state unknown — not deleted");
         }
-        // Fail closed on the inventory, as `R` does: an unread `list-panes`
+        // Fail closed on the inventory, as `RR` does: an unread `list-panes`
         // or `list-windows` leaves the maps stale or, in a fresh image,
         // empty, and an empty map is not evidence that no pane is attached.
         if !self.panes_fresh || !self.tabs_fresh {
@@ -3383,51 +3391,141 @@ impl App {
             .unwrap_or_else(Instant::now);
     }
 
-    /// `R` — restart the ccmux binaries in place (SPEC §8.11).
+    /// `R` in Normal mode. A press inside the open window is `RR`; otherwise
+    /// the selected row is captured now, so moving the cursor during the
+    /// window cannot retarget the single-session restart.
+    fn press_restart(&mut self, now: Instant) -> Action {
+        self.disarm_ctrl_x();
+        if self.restart_press.as_ref().is_some_and(|(until, _)| now <= *until) {
+            self.restart_press = None;
+            return self.act_restart();
+        }
+        // A key can arrive just as event::poll reaches its timeout.
+        // Settle an overdue single before starting another window.
+        self.tick_restart(now);
+        self.restart_press = Some((now + Duration::from_millis(500), self.selected_session().cloned()));
+        Action::Redraw
+    }
+
+    pub fn restart_wait(&self, now: Instant) -> Option<Duration> {
+        self.restart_press.as_ref().map(|(until, _)| until.saturating_duration_since(now))
+    }
+
+    /// Settles a single `R` whose window has closed. Returns whether the
+    /// footer changed.
+    pub fn tick_restart(&mut self, now: Instant) -> bool {
+        let Some((_, row)) = self.restart_press.take_if(|(until, _)| now >= *until) else {
+            return false;
+        };
+        let Some(row) = row.filter(|s| s.provider == Provider::Claude && s.kind == model::Kind::Background) else {
+            self.flash("select a Claude background session", MsgLevel::Warn);
+            return true;
+        };
+        if self.degraded {
+            self.flash("not inside tmux — restart unavailable", MsgLevel::Warn);
+            return true;
+        }
+        self.refresh_panes();
+        self.restart_selected(&row);
+        true
+    }
+
+    /// The single-session restart: one `claude respawn`, then only that
+    /// session's managed panes reattach. Same gates as `RR`'s agent pass —
+    /// fresh pane reads, a fresh fleet row that still matches the captured
+    /// one, a live worker, and an idle or done verdict. No sidebar restarts.
+    fn restart_selected(&mut self, row: &Session) {
+        if !self.panes_fresh || !self.tabs_fresh {
+            self.flash("cannot read panes — not restarting", MsgLevel::Warn);
+            return;
+        }
+        let Some(id) = row.id.as_deref().filter(|id| !id.is_empty()) else {
+            self.flash("missing Claude id — not restarting", MsgLevel::Warn);
+            return;
+        };
+        let plan = restart::plan(&self.restart_tabs(), &self.panes, self.own_pane.as_ref());
+        let targets = plan.targets.iter().filter(|t| {
+            matches!(&t.role, Role::Claude { entry } if entry.short_id == id)
+        }).collect::<Vec<_>>();
+        if targets.is_empty() && (plan.held.contains(id) || plan.held.contains(&row.session_id)) {
+            self.flash(format!("{id} detached — not restarting"), MsgLevel::Warn);
+            return;
+        }
+        let Ok(fleet) = (self.agents_poll)() else {
+            self.flash("cannot read Claude sessions — not restarting", MsgLevel::Warn);
+            return;
+        };
+        let Some(session) = fleet.sessions.iter().find(|s| {
+            s.provider == Provider::Claude && s.kind == model::Kind::Background
+                && s.session_id == row.session_id && s.id == row.id && s.has_worker()
+        }) else {
+            self.flash(format!("{id} no live worker — not restarted"), MsgLevel::Warn);
+            return;
+        };
+        match restart::agent_verdict(session) {
+            restart::Verdict::Restart => {}
+            restart::Verdict::Busy => return self.flash(format!("{id} busy — not restarted"), MsgLevel::Warn),
+            restart::Verdict::NotRunning => return self.flash(format!("{id} stopped — not restarted"), MsgLevel::Warn),
+        }
+        let result = (self.agents_respawn)(session);
+        let mut failed = 0;
+        for target in targets {
+            self.respawn_target(target, None, &mut failed);
+        }
+        let (mut message, mut level) = match result {
+            Ok(()) => (format!("restarted {id}"), MsgLevel::Info),
+            Err(err) => (format!("{id} restart unconfirmed — {}", agents_msg(&err)), MsgLevel::Error),
+        };
+        if failed > 0 {
+            message = format!("{failed} failed to reattach — {message}");
+            level = MsgLevel::Error;
+        }
+        self.act_force_refresh();
+        self.flash(message, level);
+    }
+
+    /// `RR` — restart the ccmux binaries in place (SPEC §8.11).
     ///
     /// WHAT IT RESTARTS: every ccmux process in the session — this sidebar,
     /// every other tab's sidebar, and every Claude pane ccmux opened — and the
     /// AGENTS behind those panes that are not busy (`paned_verdicts`). The
-    /// SESSION, not this tab, because `R` exists for the moment after
+    /// SESSION, not this tab, because `RR` exists for the moment after
     /// `cargo install`, and the point of that moment is that nothing is left
-    /// running the old binary. A per-tab `R` would leave the other tabs on the
+    /// running the old binary. A per-tab `RR` would leave the other tabs on the
     /// replaced image and give the operator no way to reach them: this process
     /// cannot `exec` another process, so a respawn is the only mechanism there
     /// is, and it works across tabs exactly as well as within one.
     ///
-    /// The agents are the population `R` used to miss entirely, and missing
-    /// them made the verb a half-truth: a daemon-owned worker keeps the
+    /// The agents are in scope because a daemon-owned worker keeps the
     /// `claude` it was launched with for its whole life, so restarting the
-    /// attach CLIENT changed nothing about the version doing the work.
+    /// attach CLIENT alone changes nothing about the version doing the work.
     ///
     /// WHAT IT DOES NOT RESTART: anything ccmux cannot prove it created. See
     /// `restart::plan` — the rule lives there, pure and tested, because it is
     /// the one part of this verb that is not recoverable if it is wrong.
     ///
-    /// NO CONFIRMATION, NO ARM. `Ctrl+X` has one because its second press
-    /// deletes a session and its git worktree; there is no undo for that.
-    /// `R` kills only attach clients, sidebars whose entire state is in tmux
-    /// window options, and — since the agent pass — workers that are provably
-    /// idle. `claude respawn` preserves the conversation while replacing the
-    /// worker (PROBE-FINDINGS §2). The worst an accidental one costs is the panes' scrollback
-    /// and a few seconds. An arm on a recoverable verb is a tax on the common
-    /// case, and the confirm modal it would revive was deleted outright.
+    /// THE SECOND PRESS IS NOT A CONFIRMATION. It picks the workspace restart
+    /// over the single-session `R` and fires the moment it lands. `Ctrl+X` arms
+    /// because its second press deletes a session and its git worktree, which
+    /// has no undo. `RR` kills only attach clients, sidebars whose entire state
+    /// is in tmux window options, and workers that are provably idle; `claude
+    /// respawn` preserves the conversation while replacing the worker
+    /// (PROBE-FINDINGS §2). The worst an accidental one costs is the panes'
+    /// scrollback and a few seconds.
     ///
     /// What keeps that true is `restart::agent_verdict` refusing a Working or
-    /// Blocked session. `R` must stay safe to press at any moment, including
+    /// Blocked session. `RR` must stay safe to press at any moment, including
     /// the moment eleven agents are mid-edit, and it buys that by leaving a
-    /// busy agent on its old binary until it finishes — the trade the operator
-    /// chose, stated in the footer as `N busy`.
+    /// busy agent on its old binary until it finishes — stated in the footer
+    /// as `N busy`.
     ///
-    /// NOTHING IS KILLED HERE. `R` resolves the new binary, proves it runs, and
-    /// hands this process's image over to it; every OTHER pane is respawned by
-    /// the image that comes up, in `finish_restart`. That ordering is the whole
-    /// safety argument, and it was learned the hard way: respawning first meant
-    /// a binary that passed a file-mode pre-check and then failed at `execve`
-    /// had already killed another tab's sidebar — the pane closed, the layout
-    /// collapsed, and the only survivor could say nothing but "restart failed".
-    /// A `respawn-pane -k` has no undo, so it must never be spent on a binary
-    /// that has not yet proven it can run. Here, a refusal costs a flash.
+    /// NOTHING IS KILLED HERE. `RR` resolves the new binary, proves it runs,
+    /// and hands this process's image over to it; every OTHER pane is respawned
+    /// by the image that comes up, in `finish_restart`. A `respawn-pane -k` has
+    /// no undo, so it must never be spent on a binary that has not yet proven
+    /// it can run: respawning first would let a binary that passes a file-mode
+    /// pre-check and then fails at `execve` kill another tab's sidebar and
+    /// collapse its layout. Here, a refusal costs a flash.
     pub fn act_restart(&mut self) -> Action {
         if self.degraded {
             self.flash("not inside tmux — restart unavailable", MsgLevel::Warn);
@@ -3449,7 +3547,7 @@ impl App {
         Action::Restart
     }
 
-    /// The second half of `R`, run by the image the first half `exec`d into —
+    /// The second half of `RR`, run by the image the first half `exec`d into —
     /// and only by it (`restart::is_handoff`).
     ///
     /// THIS PROCESS IS THE PROOF. It is the new binary, it started, it is
@@ -3498,7 +3596,7 @@ impl App {
         // that (the session-scoped reads then fail), and the fail-open reading
         // stopped and restarted the very sessions this window had open.
         //
-        // So: no evidence, no plan. `R` has already restarted THIS sidebar by
+        // So: no evidence, no plan. `RR` has already restarted THIS sidebar by
         // `exec` — that much is done and cannot be undone — and the operator is
         // told plainly that the rest could not be attempted, rather than being
         // handed counts computed from a blank inventory.
@@ -3741,7 +3839,7 @@ impl App {
         }
     }
 
-    /// The tab records `R` plans from: `list-windows` for every OTHER window,
+    /// The tab records `RR` plans from: `list-windows` for every OTHER window,
     /// and this process's own in-memory map for THIS one.
     ///
     /// `self.map` is the authoritative copy of my window's map; the stored
@@ -4579,7 +4677,7 @@ impl App {
                 // say WHICH session it is showing, so re-claiming on a process
                 // name would hand this row a pane attached to another session
                 // entirely, or a plain `claude` the operator started — and
-                // would silently re-arm `R` on a pane the operator is driving
+                // would silently re-arm `RR` on a pane the operator is driving
                 // by hand. Such a pane stays the operator's; `Enter` opens a
                 // fresh one, and double-attach is legal (PROBE §3).
                 attached: !info.is_some_and(|i| i.detached),
@@ -5039,7 +5137,7 @@ impl App {
     /// displaced (§8.4). Runs from `tick` once identity has resolved, and only
     /// in the window's OWN sidebar — a second, hand-launched sidebar adopts the
     /// real one as `sidebar_pane` and must not clear a pick that one has open.
-    /// An `R` re-runs it for free: the image it `exec`s is a fresh process.
+    /// An `RR` re-runs it for free: the image it `exec`s is a fresh process.
     fn heal_pick_once(&mut self) {
         if self.pick_healed || self.degraded || self.pick.is_some() {
             return;
@@ -5241,10 +5339,10 @@ impl App {
                 self.act_force_refresh();
                 Action::Redraw
             }
-            // Reachable: `R` arrives with SHIFT set, and no arm above it
+            // Reachable: `RR` arrives with SHIFT set, and no arm above it
             // requires empty modifiers. It sits BELOW `_ if ctrl`, which is
             // correct — `Ctrl-R` is not this binding and must stay inert.
-            KeyCode::Char('R') => self.act_restart(),
+            KeyCode::Char('R') => self.press_restart(Instant::now()),
             KeyCode::Char('w') => {
                 if self.narrow.on {
                     self.flash("the list already fills the window", MsgLevel::Info);
@@ -5579,7 +5677,7 @@ enum Force {
 ///     the jump along the one way to lose it.
 ///   * `/` — a view filter, not a cursor verb. §8.6 answers those with
 ///     the filtered-out flash instead.
-///   * `?` `q` `R` `w` `Esc` and every unbound key — they touch no selection.
+///   * `?` `q` `RR` `w` `Esc` and every unbound key — they touch no selection.
 fn claims_the_cursor(key: KeyEvent) -> bool {
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     // Mirrors `key_normal`'s arm order, including its `_ if ctrl` catch-all:
@@ -5881,9 +5979,10 @@ mod tests {
             panes_fresh: true,
             tabs_fresh: true,
             should_quit: false,
+            restart_press: None,
             pending_restart: None,
             // Same rule as `dispatch`: no hermetic test may respawn a pane on
-            // the operator's live server. A test that exercises `R` installs
+            // the operator's live server. A test that exercises `RR` installs
             // its own recording stub.
             respawn: |_, _, _| panic!("unit test reached respawn_pane"),
             // Same rule, same shape: the delete path kills panes, and a test
@@ -6424,7 +6523,7 @@ mod tests {
     /// A background row with NO WORKER (`pid: null`) — DORMANT.
     ///
     /// Dormant is the default on purpose, and it is not laziness about a
-    /// fixture. `R`'s headless population is exactly the rows that HAVE a
+    /// fixture. `RR`'s headless population is exactly the rows that HAVE a
     /// worker, so a dormant default leaves that population empty and every
     /// test written before it existed still asserts what it was written to
     /// assert. A test that wants a live paneless agent says so, in one word,
@@ -8542,7 +8641,7 @@ mod tests {
     /// operator's shell if they ask for one — so it lives indefinitely and
     /// `@ccmux_tab_map` goes on naming a pane that stopped
     /// showing the session — and every claim built on that map is wrong:
-    /// `is_open`'s marker, the tab badge, `Enter`'s jump, and `R`'s licence to
+    /// `is_open`'s marker, the tab badge, `Enter`'s jump, and `RR`'s licence to
     /// respawn. `#{@ccmux_detached}` is the pane saying it made the transition.
     ///
     /// It is reconciled to MAPPED BUT NOT ATTACHED, not to unmapped: the pane is
@@ -8589,7 +8688,7 @@ mod tests {
         // The pane itself may, and does: `attach_pane_cmd`'s resume path unsets
         // the option before re-running the SAME attach, so a pane detached and
         // resumed in place is `attached` again on the next tick, with its
-        // marker, its badge, `Enter`'s jump and `R` all restored.
+        // marker, its badge, `Enter`'s jump and `RR` all restored.
         a.panes[1].detached = false;
         a.rebuild_open();
         assert!(a.is_open(Provider::Claude, "aaaaaaaa-uuid"));
@@ -11413,7 +11512,7 @@ mod tests {
         assert!(a.message.is_none(), "no 'nothing to undo' from Ctrl-u");
     }
 
-    // ── `R` — restart in place (§8.11) ──────────────────────────────────────
+    // ── `RR` — restart in place (§8.11) ──────────────────────────────────────
 
     thread_local! {
         /// Every `(pane, command)` the respawn seam was handed, in order.
@@ -11446,7 +11545,7 @@ mod tests {
     }
 
     /// The respawn seam, recording instead of shelling out. Thread-local, so
-    /// two `R` tests running in parallel cannot see each other's calls.
+    /// two `RR` tests running in parallel cannot see each other's calls.
     fn recording_respawn(_session: &str, pane: &PaneId, cmd: &str) -> Result<(), TmuxError> {
         ORDER.with(|o| o.borrow_mut().push(format!("respawn {pane}")));
         RESPAWNS.with(|r| r.borrow_mut().push((pane.to_string(), cmd.to_string())));
@@ -11468,7 +11567,7 @@ mod tests {
         RESPAWNS.with(|r| r.borrow().clone())
     }
 
-    /// The poll seam for `R`'s agent pass. Records the read on the shared
+    /// The poll seam for `RR`'s agent pass. Records the read on the shared
     /// timeline so a test can count how many times the state was re-read.
     fn fixture_poll() -> Result<model::Payload, AgentsError> {
         ORDER.with(|o| o.borrow_mut().push("poll".into()));
@@ -11598,12 +11697,12 @@ mod tests {
         agents::test_spawn::reset();
     }
 
-    /// THE SAFETY TEST: the panes `R` respawns are exactly the panes ccmux can
+    /// THE SAFETY TEST: the panes `RR` respawns are exactly the panes ccmux can
     /// prove it created. Never `%3`, the operator's own pane sitting in ccmux's
     /// own window — the state of the live session's `opencode` pane. Never
     /// `%1` either, this process's own, which restarted by `exec`.
     #[test]
-    fn r_restarts_only_the_panes_ccmux_owns() {
+    fn rr_restarts_only_the_panes_ccmux_owns() {
         let mut a = app();
         restartable(&mut a);
 
@@ -11625,7 +11724,7 @@ mod tests {
         assert!(got[1].1.contains("attach aaaaaaaa;"), "{:?}", got[1].1);
         // The other tab's sidebar is respawned with a command built from the
         // FRESHLY RESOLVED binary. The fixture's `sidebar_cmd` is `None`, so
-        // the only way this string exists is that `R` rebuilt it rather than
+        // the only way this string exists is that `RR` rebuilt it rather than
         // reusing the one the launcher computed from a `current_exe()` that a
         // `cargo install` may since have turned into a deleted inode.
         assert!(a.sidebar_cmd.is_none(), "nothing stale was available to reuse");
@@ -11644,17 +11743,68 @@ mod tests {
 
     /// THE KEYPRESS, and the ordering that keeps a bad binary survivable.
     ///
-    /// `R` is reachable in the Normal keymap, and it authorises a restart
+    /// `RR` is reachable in the Normal keymap, and it authorises a restart
     /// WITHOUT killing anything: the respawns belong to the image it execs
     /// into. The recording stub is the proof — it saw no calls.
+    fn double_r(a: &mut App) -> Action {
+        let key = KeyEvent::new(KeyCode::Char('R'), KeyModifiers::SHIFT);
+        assert_eq!(a.on_key(key), Action::Redraw);
+        assert!(a.pending_restart.is_none());
+        a.on_key(key)
+    }
+
     #[test]
-    fn r_authorises_the_restart_and_kills_nothing_yet() {
+    fn single_r_waits_and_another_key_cancels_it() {
+        let mut a = app();
+        let start = Instant::now();
+        a.press_restart(start);
+        assert_eq!(a.restart_wait(start), Some(Duration::from_millis(500)));
+        assert!(!a.tick_restart(start + Duration::from_millis(499)));
+        a.on_key(press('j'));
+        assert!(!a.tick_restart(start + Duration::from_millis(500)));
+        a.press_restart(start);
+        assert!(a.tick_restart(start + Duration::from_millis(500)));
+        assert!(a.restart_press.is_none() && a.pending_restart.is_none());
+    }
+
+    #[test]
+    fn single_r_only_reconnects_the_captured_workers_panes() {
+        let mut a = app();
+        restartable(&mut a);
+        let first = live(bg("aaaaaaaa", "a", State::Done));
+        let second = live(bg("bbbbbbbb", "b", State::Done));
+        load(&mut a, vec![first.clone()]);
+        a.on_key(press('R'));
+        load(&mut a, vec![second.clone()]);
+        fleet(vec![Ok(vec![first, second])]);
+        let (_, row) = a.restart_press.take().unwrap();
+        a.restart_selected(&row.unwrap());
+        assert_eq!(order(), vec!["poll", "respawn-agent aaaaaaaa", "respawn %2"]);
+        assert!(a.pending_restart.is_none());
+    }
+
+    #[test]
+    fn single_r_rechecks_a_paneless_worker_before_respawning() {
+        let mut a = app();
+        restartable(&mut a);
+        let row = live(bg("cccccccc", "c", State::Done));
+        fleet(vec![
+            Ok(vec![live(bg("cccccccc", "c", State::Blocked))]),
+            Ok(vec![bg("cccccccc", "c", State::Done)]),
+            Ok(vec![row.clone()]),
+        ]);
+        for _ in 0..3 { a.restart_selected(&row); }
+        assert_eq!(order(), vec!["poll", "poll", "poll", "respawn-agent cccccccc"]);
+    }
+
+    #[test]
+    fn rr_authorises_the_restart_and_kills_nothing_yet() {
         let mut a = app();
         restartable(&mut a);
 
-        let act = a.on_key(KeyEvent::new(KeyCode::Char('R'), KeyModifiers::SHIFT));
+        let act = double_r(&mut a);
 
-        assert_eq!(act, Action::Restart, "`R` is reachable in the Normal keymap");
+        assert_eq!(act, Action::Restart, "`RR` is reachable in the Normal keymap");
         assert!(
             recorded().is_empty(),
             "no pane may be killed before the new binary is proven to run: {:?}",
@@ -11676,7 +11826,7 @@ mod tests {
         restartable(&mut a);
         a.probe = |_| Err("the new ccmux will not start: bad interpreter".into());
 
-        let act = a.on_key(KeyEvent::new(KeyCode::Char('R'), KeyModifiers::SHIFT));
+        let act = double_r(&mut a);
 
         assert_eq!(act, Action::Redraw, "the sidebar stays where it is");
         assert!(a.pending_restart.is_none(), "nothing to exec");
@@ -11736,7 +11886,7 @@ mod tests {
         );
     }
 
-    /// `R` end to end, on the pane the operator is actually sitting in. The map
+    /// `RR` end to end, on the pane the operator is actually sitting in. The map
     /// still names `%2` — correctly, ccmux opened it — but its attach is gone
     /// and the operator's shell is in there, so the respawn that would blow it
     /// away must not be issued, and the footer must own up to the pane it left
@@ -11779,7 +11929,7 @@ mod tests {
         );
     }
 
-    /// `R` is a single keypress that kills processes, and deliberately has no
+    /// `RR` is a single keypress that kills processes, and deliberately has no
     /// arm: it must not open one, borrow `Ctrl+X`'s, or leave a mode behind.
     #[test]
     fn r_needs_no_arm_and_opens_none() {
@@ -11787,16 +11937,16 @@ mod tests {
         restartable(&mut a);
         load(&mut a, four());
 
-        a.on_key(KeyEvent::new(KeyCode::Char('R'), KeyModifiers::SHIFT));
+        double_r(&mut a);
 
-        assert!(a.stop_arm.is_none(), "`R` does not arm a delete window");
+        assert!(a.stop_arm.is_none(), "`RR` does not arm a delete window");
         assert!(a.pending_delete.is_none());
         assert_eq!(a.mode, Mode::Normal, "no modal, no prompt: the confirm mode is gone");
         assert!(!a.should_quit, "a restart is not a quit");
         assert!(a.arm_hint().is_none(), "the footer promises no second press");
     }
 
-    /// A dismissal made just before `R` is still in memory AND still owed to
+    /// A dismissal made just before `RR` is still in memory AND still owed to
     /// tmux afterwards, so `main`'s flush step writes it to
     /// `@ccmux_tab_hidden` — the window option that carries it across the
     /// restart. The pane map is likewise untouched.
@@ -11813,9 +11963,9 @@ mod tests {
         let map_before = a.map.clone();
         assert_eq!(hidden_before.len(), 1, "the fixture dismissed a row");
 
-        a.on_key(KeyEvent::new(KeyCode::Char('R'), KeyModifiers::SHIFT));
+        double_r(&mut a);
 
-        assert_eq!(a.hidden.ids(), hidden_before.as_slice(), "`R` un-hides nothing");
+        assert_eq!(a.hidden.ids(), hidden_before.as_slice(), "`RR` un-hides nothing");
         assert_eq!(a.hidden_log, log_before, "the dismissal log is not rewritten");
         assert_eq!(a.map, map_before, "the pane map is not rewritten");
         assert!(
@@ -11827,11 +11977,11 @@ mod tests {
     /// Outside tmux there is nothing to respawn and nothing to exec into.
     /// The panicking respawn stub is the proof that no pane was touched.
     #[test]
-    fn r_refuses_outside_tmux() {
+    fn rr_refuses_outside_tmux() {
         let mut a = app();
         a.degraded = true;
 
-        let act = a.on_key(KeyEvent::new(KeyCode::Char('R'), KeyModifiers::SHIFT));
+        let act = double_r(&mut a);
 
         assert_eq!(act, Action::Redraw);
         assert!(a.pending_restart.is_none(), "nothing to exec");
@@ -11841,11 +11991,11 @@ mod tests {
         );
     }
 
-    // ── `R` — the agents (§8.11) ────────────────────────────────────────────
+    // ── `RR` — the agents (§8.11) ────────────────────────────────────────────
 
     /// THE SAFETY TEST FOR THE AGENT PASS. A working agent is mid-task, with
     /// half-applied edits on disk and a tool call possibly in flight, and
-    /// `claude respawn` would take all of it. `R` must stay safe to press at any
+    /// `claude respawn` would take all of it. `RR` must stay safe to press at any
     /// moment, so a Working row is left on its old binary and the footer says
     /// so — the trade, stated.
     #[test]
@@ -11950,12 +12100,12 @@ mod tests {
         }
     }
 
-    /// THE REGRESSION TEST for `R` un-stopping a session the operator stopped
+    /// THE REGRESSION TEST for `RR` un-stopping a session the operator stopped
     /// on purpose.
     ///
     /// `Session::group` files `done` AND `stopped` under **Completed**, both
     /// correctly — they are both terminal — and the state rule used to read
-    /// only the group. So a single `Ctrl+X` was undone by the next `R`: the
+    /// only the group. So a single `Ctrl+X` was undone by the next `RR`: the
     /// operator's stop was reversed by a keypress that exists to upgrade
     /// binaries, on a session it should never have named. A stopped session
     /// is not running an old `claude`; it is not running.
@@ -12024,7 +12174,7 @@ mod tests {
 
     /// THE SCOPE TEST, and the guard the whole headless population stands on.
     ///
-    /// A DORMANT session ccmux never opened is none of `R`'s business, however
+    /// A DORMANT session ccmux never opened is none of `RR`'s business, however
     /// idle it is: there is no worker, so there is nothing on an old binary to
     /// bring forward and "restarting" it would START it. On the operator's
     /// fleet 9 of 16 rows look exactly like `zzzzzzzz` here, so getting this
@@ -12050,7 +12200,7 @@ mod tests {
     }
 
     /// THE FEATURE. A session with a LIVE WORKER and no client used to be out
-    /// of reach — the only resume `R` had was a pane's `claude attach`, so a
+    /// of reach — the only resume `RR` had was a pane's `claude attach`, so a
     /// session ccmux never opened kept the `claude` it was dispatched with for
     /// ever. `claude respawn <id>` needs no pane, so it comes back on the
     /// binary that is installed now.
@@ -12176,7 +12326,7 @@ mod tests {
     }
 
     /// THE STATE RULE, applied to the population that has no pane to soften
-    /// it. A stopped session stays stopped here too — otherwise `R` would
+    /// it. A stopped session stays stopped here too — otherwise `RR` would
     /// revive one when it happened to have a pane and not otherwise — and a
     /// working or blocked one keeps its version, from either axis.
     #[test]
@@ -12573,7 +12723,7 @@ mod tests {
     /// A poll that fails is not one session's problem: without it ccmux cannot
     /// tell working from idle, and every stop after it would be a guess. The
     /// pass ends, the rest are counted as not restarted, and — the part that
-    /// matters — the pane pass still runs, because that is the job `R` had
+    /// matters — the pane pass still runs, because that is the job `RR` had
     /// before agents were part of it.
     #[test]
     fn a_poll_that_fails_ends_the_agent_pass_and_the_panes_still_restart() {

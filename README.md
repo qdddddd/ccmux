@@ -52,7 +52,7 @@ ccmux --width 40 --dark   # wider sidebar, dark palette
 Running `ccmux` again from another terminal attaches the same session. If a
 sidebar was quit with `q`, running `ccmux` puts it back. Each launch from
 outside the session also applies its `--width` (default `28`) to every sidebar
-in it, so pass `--width 34` to keep the previous default; `R` keeps the
+in it, so pass `--width 34` to keep the previous default; `RR` keeps the
 current width.
 
 | Flag | Default | Meaning |
@@ -92,7 +92,7 @@ because they duplicate rows the sidebar already shows from Claude and no
 Codex work happens in them. A thread nobody has prompted yet is not listed
 either: `codex --remote` started without `resume` creates one, and the
 server keeps it after that client quits. It appears with its first prompt.
-Settings follow new tabs and `R` restarts.
+Settings follow new tabs and `RR` restarts.
 The token is read inside each attach pane, never placed in tmux options or
 command arguments. An empty URL disables Codex; an absent URL uses the
 loopback default above.
@@ -132,7 +132,7 @@ press checks that the thread is still idle or unloaded before deleting it.
 `L` still refuses. In the Codex section, `a` opens a new Codex session form
 with the selected session's cwd and an empty task field. Submitting starts
 the task in the background and selects its row when it appears. Elsewhere,
-`a` creates a Claude session. `R` skips Codex panes.
+`a` creates a Claude session. `RR` skips Codex panes.
 
 After `/quit` in the Codex TUI, the pane parks: Enter resumes, `s` opens a
 shell, `q` closes it. The pane map records the **launch target**.
@@ -163,7 +163,7 @@ and open a new Pi session in a side-by-side split. The directory field supports
 When Pi switches sessions in a ccmux pane, the row for the new session links
 to that same pane as soon as Pi saves it, including unnamed sessions. Reopen
 Pi panes launched before installing a build with session tracking.
-`d/u` hide and restore rows, `r` refreshes, and `R` skips Pi panes.
+`d/u` hide and restore rows, `r` refreshes, and `RR` skips Pi panes.
 
 Exit any running Pi client for the session before deleting its file. On a Pi
 row, press `Ctrl-x`, then press it again within 2 seconds after the confirmation
@@ -203,7 +203,7 @@ until then the pane stays linked to the one it showed before. If agy's `settings
 keeps it and starts agy without the link. A pane then stays mapped to the
 conversation it opened, and a fresh pane maps to none, so resuming it from the
 park prompt starts another new conversation.
-`d/u` hide and restore rows, `r` refreshes, and `R` skips agy panes.
+`d/u` hide and restore rows, `r` refreshes, and `RR` skips agy panes.
 
 On an agy row, press `Ctrl-x`, then press it again within 2 seconds after the
 confirmation appears. This runs `agy conversations clean --yes <id>`, which
@@ -234,7 +234,8 @@ Stop and delete behavior depends on the selected provider.
 | `/` | Filter by name, cwd or short id |
 | `r` | Refresh, and re-assert the layout |
 | `w` | Toggle full width: widen the sidebar to fit the longest name, again to restore |
-| `R` | Restart ccmux and idle agents after an upgrade |
+| `R` | Respawn the selected Claude session only |
+| `RR` | Restart ccmux and idle agents after an upgrade (press twice within 500 ms) |
 | `?` | Help |
 | `q` | Quit the sidebar. Sessions and panes are untouched |
 | `Esc` | Cancel a pending delete, or clear the filter |
@@ -302,7 +303,7 @@ on its own. A stop, a question or a permission prompt does not set it.
 It clears once a pane showing that session is on screen in any tab, or
 when you press `Enter`, `v`, `s` or `t` on the row. A pane you parked with
 `Ctrl+Z` does not count as showing it. Every tab shows the same marks, and
-they survive `R`. A mark can appear up to 30 s after the turn ends, because
+they survive `RR`. A mark can appear up to 30 s after the turn ends, because
 ccmux polls a quiet fleet less often. For the same reason, a turn you
 watched end can still be marked if you left that tab before its next poll.
 
@@ -383,7 +384,7 @@ The pane then waits instead of closing:
   startup files that touch tmux would run against the ccmux server.
 - **q** closes the pane.
 
-While a pane is detached, the sidebar no longer counts it as open, and `R`
+While a pane is detached, the sidebar no longer counts it as open, and `RR`
 leaves it alone. `x` still closes it.
 
 ## Starting a session with `a`
@@ -400,10 +401,15 @@ Moving the cursor yourself first cancels that.
 ## Restarting after an upgrade
 
 After `cargo install` or a `claude` upgrade, the running processes still use
-the old binaries. `R` restarts them in place. Windows, panes and layout stay
-as they are.
+the old binaries. Press `R` twice within 500 ms to restart them in place.
+Windows, panes and layout stay as they are.
 
-| Target | What `R` does |
+Press `R` once to restart only the selected idle or done Claude worker.
+ccmux waits 500 ms for a second `R` before acting. Another key cancels the
+pending restart. Only that session's managed panes reconnect. The sidebar
+keeps running. `RR` also works with no Claude row selected.
+
+| Target | What `RR` does |
 |---|---|
 | This sidebar | `exec` |
 | Other tabs' sidebars | `respawn-pane` |
@@ -423,9 +429,9 @@ Pane scrollback is lost. **Restarting a worker disconnects all its clients.**
 Only managed panes in this workspace reconnect automatically. In other
 terminals, run `claude attach <id>` again or press Enter in a parked ccmux pane.
 
-`R` checks that the new binary runs before it restarts anything. If it does not,
+`RR` checks that the new binary runs before it restarts anything. If it does not,
 nothing is touched and the footer shows the error. It also requires Codex flag
-support, even with Codex disabled, so `R` cannot roll back to a pre-Codex build.
+support, even with Codex disabled, so `RR` cannot roll back to a pre-Codex build.
 
 Before installing a pre-Codex build, quit every running sidebar with `q` and
 close Codex panes, or kill the whole ccmux tmux session. A mixed-version `t`
@@ -457,7 +463,7 @@ v2 pane map, including Claude pane records, and strip Codex dismissal tags.
 - On a Pi row, the first `Ctrl-x` offers file deletion. A confirmed second press removes the session file.
 - On an agy row, the first `Ctrl-x` offers deletion. A confirmed second press
   runs `agy conversations clean`, which removes the conversation and its subagents.
-- `R` runs `claude respawn` only on idle or done agents. It never deletes a session.
+- `R` and `RR` run `claude respawn` only on idle or done agents. Neither deletes a session.
 - Every tmux command is scoped to the ccmux session. Panes in your other
   sessions are never touched.
 
@@ -476,7 +482,7 @@ stall the sidebar for longer than that.
 
 `ccmux sidebar` also runs outside tmux. The list, filtering, `a`, `L`,
 `d` and `u` work, and so does `Ctrl-x` on Claude, Pi and agy rows. `Enter`, `v`, `s`, `t`,
-`x`, `R` and `Ctrl-x` on Codex rows refuse with a message, and so does `a`
+`x`, `R`, `RR` and `Ctrl-x` on Codex rows refuse with a message, and so does `a`
 for a Pi or agy session, which needs a pane. `L` never applies to Pi and agy
 rows.
 

@@ -41,7 +41,7 @@ use crate::tmux::PaneId;
 
 #[derive(clap::Parser)]
 // `version` is not decoration: `restart::probe` runs `<candidate> --version`
-// to prove the binary `R` is about to `exec` actually starts, and reads the
+// to prove the binary `RR` is about to `exec` actually starts, and reads the
 // name it prints back to prove it is ccmux and not a `$PATH` namesake.
 #[command(name = "ccmux", version, about = "tmux-backed frontend for Claude Code sessions")]
 pub struct Cli {
@@ -507,7 +507,7 @@ fn run_sidebar(cli: &Cli, interval_ms: u64, codex: &settings::CodexSettings) -> 
             let _ = terminal.hide_cursor();
             // §9.5: outside tmux this sets degraded mode; it never fails.
             app.init();
-            // THE SECOND HALF OF AN `R`. The image that pressed it killed
+            // THE SECOND HALF OF AN `RR`. The image that pressed it killed
             // nothing: it resolved this binary, proved it runs, and `exec`d.
             // This process running at all is the proof that licenses the
             // respawns, so they happen HERE — and only when the handoff token
@@ -564,10 +564,10 @@ fn measure<B: Backend>(terminal: &Terminal<B>, app: &mut app::App) -> anyhow::Re
 /// `last_poll` is backdated in `App::new`, so the loop's first act is a
 /// `tick()` that blocks on `claude agents --json` — up to
 /// `agents::POLL_TIMEOUT`, and slowest of all on the cold start straight after
-/// an upgrade, which is precisely when `R` was pressed. Drawing only after it
+/// an upgrade, which is precisely when `RR` was pressed. Drawing only after it
 /// costs two things: the pane stays blank for that whole wait, and a message
 /// armed before the loop can reach `MSG_TTL` with no frame ever having existed
-/// — which is how `R`'s summary, the only feedback the verb has, was lost
+/// — which is how `RR`'s summary, the only feedback the verb has, was lost
 /// outright. This frame makes both impossible, and it is the frame the operator
 /// is looking at while the tick blocks.
 fn first_frame<B: Backend>(terminal: &mut Terminal<B>, app: &mut app::App) -> anyhow::Result<()> {
@@ -606,7 +606,16 @@ fn event_loop(terminal: &mut Tui, app: &mut app::App) -> anyhow::Result<()> {
             needs_draw = true;
         }
 
-        if app.last_poll.elapsed() >= app.tick_interval() {
+        // A blocking fleet poll can consume the entire double-press window
+        // and drain the second R. Defer it until the gesture is resolved.
+        let started = std::time::Instant::now();
+        if app.tick_restart(started) {
+            if started.elapsed() >= SLOW_KEY && drain_pending_input()? {
+                app.on_focus_gained();
+            }
+            needs_draw = true;
+        }
+        if app.restart_press.is_none() && app.last_poll.elapsed() >= app.tick_interval() {
             timed_tick(app, std::time::Instant::now, drain_pending_input)?;
             needs_draw = true;
         }
@@ -618,7 +627,9 @@ fn event_loop(terminal: &mut Tui, app: &mut app::App) -> anyhow::Result<()> {
             needs_draw = false;
         }
 
-        if event::poll(Duration::from_millis(TICK_MS))? {
+        let slice = Duration::from_millis(TICK_MS);
+        let wait = app.restart_wait(std::time::Instant::now()).map_or(slice, |left| left.min(slice));
+        if event::poll(wait)? {
             match event::read()? {
                 // §4.1: filtering on Press is mandatory — without it a terminal
                 // that reports key repeat/release doubles every keystroke.
@@ -709,7 +720,7 @@ fn timed_tick(
     Ok(())
 }
 
-/// THE OTHER END OF AN `R`: the steps the image that comes UP runs, before its
+/// THE OTHER END OF AN `RR`: the steps the image that comes UP runs, before its
 /// event loop, in the order they MUST happen. `RestartStep` is this list's
 /// mirror image on the far side of the `exec`, and it is a list for the same
 /// reason: so the order is a property a test can drive rather than a comment
@@ -741,7 +752,7 @@ enum HandoffStep {
     /// did not aim at. A buffered `Ctrl+X` arrives in a process whose
     /// `cx_last_press` is `None`, so the burst guard does not fire and it stops
     /// whatever row 0 happens to be — which after a restart is the top of the
-    /// Blocked group, exactly the agent `R` refused to touch a second earlier.
+    /// Blocked group, exactly the agent `RR` refused to touch a second earlier.
     /// A buffered `x` closes a pane. The rule is already settled everywhere
     /// else a blocking call can outlast a keystroke — `SLOW_TICK`, `SLOW_KEY`,
     /// and `RestartStep::DrainInput` on the other side of the `exec` — and it
@@ -761,7 +772,7 @@ fn finish_handoff(step: &mut dyn FnMut(HandoffStep)) {
     step(HandoffStep::DrainInput);
 }
 
-/// The steps `R` runs before it stops being this process, in the order they
+/// The steps `RR` runs before it stops being this process, in the order they
 /// MUST happen. Named so the order is testable without a terminal and without
 /// a process to replace: `restart_now` is what the event loop calls, and its
 /// test drives the same function.
@@ -781,7 +792,7 @@ enum RestartStep {
     FlushTmuxState,
 }
 
-/// `R`'s tail: the three steps, then the `exec` that does not return.
+/// `RR`'s tail: the three steps, then the `exec` that does not return.
 ///
 /// The steps are a parameter rather than three inlined calls so that "the
 /// terminal teardown runs before the exec" is a property of a function a test
@@ -1138,7 +1149,7 @@ mod tests {
     /// Blank is the failure `first_frame` exists to prevent. Deaf is worse:
     /// keys struck at the frozen sidebar sit in the tty and are replayed the
     /// moment the loop starts, against a list the operator never saw. A `?`
-    /// typed mid-pass was observed replacing the `restarted …` footer — `R`'s
+    /// typed mid-pass was observed replacing the `restarted …` footer — `RR`'s
     /// only feedback — 27 s later, and a buffered `Ctrl+X` would reach
     /// `act_ctrl_x` with `cx_last_press == None`, so the burst guard would not
     /// fire and it would stop whatever sits on row 0: the top of the Blocked
@@ -1166,7 +1177,7 @@ mod tests {
 
     /// THE REGRESSION TEST for a restart note nobody ever saw.
     ///
-    /// `R`'s summary is armed before the event loop, and the loop's first act
+    /// `RR`'s summary is armed before the event loop, and the loop's first act
     /// is a `tick()` that blocks on `claude agents --json` for as long as
     /// `agents::POLL_TIMEOUT`. With the first `draw` behind that tick, a poll
     /// of four seconds or more expired the message before a single frame had
@@ -1261,7 +1272,7 @@ mod tests {
             // shade: a promised third place for "where is this open" is a
             // third place that has to be kept in step with the other two.
             "· pane",
-            // `R`'s state rule. The one-bit `agent_restartable` could not
+            // `RR`'s state rule. The one-bit `agent_restartable` could not
             // express the three outcomes the pass now reports — restart, busy,
             // and "not running, so nothing to say" — and folding `stopped` back
             // into a bool is exactly how a keypress named "restart" started
@@ -1269,7 +1280,7 @@ mod tests {
             // `agent_verdict` and a spec that still names the old one is
             // promising a function the crate does not have.
             "restart::agent_restartable",
-            // `R`'s paneless restart, as the pair it started life as. The
+            // `RR`'s paneless restart, as the pair it started life as. The
             // resume half had a documented FORK branch — it exits 0 while
             // starting a copy of the conversation when the daemon still calls
             // the session running, which is exactly the state ccmux left it in
@@ -1302,8 +1313,8 @@ mod tests {
             "SPEC.md does not document the `Ctrl-x` binding"
         );
         assert!(
-            SPEC.contains("| `R` | **restart ccmux in place**"),
-            "SPEC.md does not document the `R` binding"
+            SPEC.contains("| `RR` | **restart ccmux in place**"),
+            "SPEC.md does not document the `RR` binding"
         );
         assert!(
             !SPEC.contains("permitted in exactly one place"),
@@ -1332,8 +1343,8 @@ mod tests {
     #[test]
     fn the_readme_documents_restart_and_delete_scope() {
         const README: &str = include_str!("../README.md");
-        assert!(README.contains("`R` runs `claude respawn` only on idle or done agents"));
-        assert!(!README.contains("`R` also runs `claude stop`"));
+        assert!(README.contains("`R` and `RR` run `claude respawn` only on idle or done agents"));
+        assert!(!README.contains("`RR` also runs `claude stop`"));
         assert!(
             README.contains("the only verb that can **delete** a session"),
             "README no longer says what IS unique to Ctrl-x"

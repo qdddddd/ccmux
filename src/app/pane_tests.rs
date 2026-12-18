@@ -1132,7 +1132,45 @@ fn a_with_only_codex_rows_submits_codex_from_the_selected_directory() {
 }
 
 #[test]
-fn r_from_a_codex_row_restarts_only_sidebars_and_claude_and_reports_each_skip_once() {
+fn single_r_reconnects_only_the_selected_claude_panes_after_the_window() {
+    fn worker() -> Session {
+        let mut s = row();
+        s.provider = Provider::Claude;
+        s.codex = None;
+        s.kind = model::Kind::Background;
+        s.id = Some("deadbeef".into());
+        s.session_id = "claude-uuid".into();
+        s.pid = Some(42);
+        s
+    }
+    with_sidebar(|a, server| {
+        map_pane(a, server, 1, &worker(), "");
+        map_pane(a, server, 1, &worker(), "");
+        map_pane(a, server, 1, &row(), "");
+        a.sessions = vec![worker()];
+        a.rebuild_rows();
+        a.select_first();
+        a.respawn = tmux::respawn_pane;
+        a.agents_poll = || Ok(model::Payload { sessions: vec![worker()], dropped: 0 });
+        a.agents_respawn = agents::respawn;
+        agents::test_spawn::reset();
+        assert_eq!(press(a, 'R'), Action::Redraw);
+        let deadline = a.restart_press.as_ref().unwrap().0;
+        assert!(!a.tick_restart(deadline - Duration::from_millis(1)));
+        assert!(agents::test_spawn::calls().is_empty());
+        assert!(a.tick_restart(deadline));
+        assert!(!a.tick_restart(deadline));
+        assert!(a.pending_restart.is_none());
+        assert_eq!(agents::test_spawn::joined(), vec!["respawn deadbeef"]);
+        let s = server.borrow();
+        let calls = s.calls("respawn-pane");
+        assert_eq!(calls.len(), 2);
+        assert!(calls.iter().all(|args| args.last().unwrap().contains("claude attach deadbeef")));
+    });
+}
+
+#[test]
+fn rr_from_a_codex_row_restarts_only_sidebars_and_claude_and_reports_each_skip_once() {
     with_sidebar(|a, server| {
         map_pane(a, server, 1, &row(), "");
         map_pane(a, server, 1, &row(), "1");
@@ -1145,7 +1183,9 @@ fn r_from_a_codex_row_restarts_only_sidebars_and_claude_and_reports_each_skip_on
         a.agents_poll = || Ok(model::Payload { sessions: vec![], dropped: 0 });
         a.agents_respawn = agents::respawn;
         agents::test_spawn::reset();
+        assert_eq!(press(a, 'R'), Action::Redraw);
         assert_eq!(press(a, 'R'), Action::Restart);
+        assert!(a.restart_press.is_none());
         assert!(a.pending_restart.is_some() && server.borrow().calls.is_empty());
         a.finish_restart(); // emulate the fresh image; never exec the test process
         let s = server.borrow();
@@ -1158,7 +1198,7 @@ fn r_from_a_codex_row_restarts_only_sidebars_and_claude_and_reports_each_skip_on
     });
 }
 
-/// An unread mark outlives its sidebar: `shutdown` (also `R`'s pre-exec
+/// An unread mark outlives its sidebar: `shutdown` (also `RR`'s pre-exec
 /// flush) writes this window's `@ccmux_tab_unread`, and the next process in
 /// the window adopts it on its first refresh.
 #[test]

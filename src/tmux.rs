@@ -423,7 +423,7 @@ pub struct PaneInfo {
     pub detached: bool,
     /// `#{@ccmux_detached} == "shell"` — the operator answered `s` at the
     /// parked prompt and the pane is now their interactive shell. Implies
-    /// `detached`; every reader of that flag (`R`'s skip, `rebuild_open`)
+    /// `detached`; every reader of that flag (`RR`'s skip, `rebuild_open`)
     /// treats the two states alike. Only §8.2's delete tells them apart: a
     /// parked pane is closed, a shell pane is left for `x`.
     pub shell: bool,
@@ -931,7 +931,7 @@ fn parse_pane_line(line: &str) -> Result<PaneInfo, TmuxError> {
     // Written by the pane itself, so anything but the two latch values is
     // "no latch" — an empty string on every pane that never detached, and on
     // every tmux too old to carry pane options. `shell` MUST keep implying
-    // `detached`: `R` skips a pane on `detached` alone, and a shell pane that
+    // `detached`: `RR` skips a pane on `detached` alone, and a shell pane that
     // stopped reading as detached would be respawned over the operator's
     // live shell (`restart::plan`).
     let shell = parts[13] == LATCH_SHELL;
@@ -1087,7 +1087,7 @@ pub fn kill_pane(session: &str, pane: &PaneId) -> Result<(), TmuxError> {
 ///
 /// THE PANE SURVIVES. `-k` kills only the command running inside it; the pane
 /// id, its geometry and the window layout are untouched, which is the whole
-/// reason `R` restarts other processes this way instead of kill + split
+/// reason `RR` restarts other processes this way instead of kill + split
 /// (verified on tmux 3.4: same `%N`, same `pane_left/top/width/height`, same
 /// `window_layout` checksum across a respawn).
 ///
@@ -2070,7 +2070,7 @@ fn parse_pick_saved(raw: &str) -> Option<PickSaved> {
 // ── The narrow layout (§13) ─────────────────────────────────────────────────
 //
 // One window option records the wide layout on the way in. It outlives the
-// process, so a sidebar started in a narrow window (after `R` or a crash)
+// process, so a sidebar started in a narrow window (after `RR` or a crash)
 // finds what it needs to put the window back.
 
 /// WINDOW-scoped: the wide layout the narrow layout displaced, as
@@ -3479,7 +3479,7 @@ mod tests {
     /// The latch's SECOND value. `s` at the parked prompt writes `shell` on
     /// the way into the operator's shell, and it must read as BOTH: `shell`,
     /// so §8.2's delete leaves the pane alone, and still `detached`, because
-    /// `R` skips on that flag alone and a shell pane that stopped reading as
+    /// `RR` skips on that flag alone and a shell pane that stopped reading as
     /// detached would be respawned over the operator's live shell
     /// (`restart::plan`). Parked is detached and not shell; anything else is
     /// no latch, exactly as before.

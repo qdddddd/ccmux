@@ -136,7 +136,7 @@ default is `WIDTH_DEFAULT` (28), the narrowest width whose rows keep the age
 rail (§6.4). Every launch from outside the session writes its width — given or
 default — to `@ccmux_width`, which every running sidebar re-pins to, so a
 plain relaunch after an upgrade moves an existing session to the new default;
-`R` keeps whatever width the session has.
+`RR` keeps whatever width the session has.
 
 ### 1.2 Launcher algorithm (`main::run_launcher`)
 
@@ -279,7 +279,7 @@ that number as this sidebar process's override until the next `w`; every pin
 and even pass above reads it in place of the base (never below it, so a
 relaunch with a wider `--width` still wins), so it heals the same way.
 It is not written to `@ccmux_width`, which is session-wide and would widen
-every tab's sidebar, and `R` (§8.11) starts the new process at the base.
+every tab's sidebar, and `RR` (§8.11) starts the new process at the base.
 
 ### 1.4 Spreading the content panes evenly
 
@@ -1067,7 +1067,7 @@ pub fn stop(id: &str) -> Result<(), AgentsError>;
 
 /// `claude respawn <id>` — DESTRUCTIVE and RECOVERABLE: halts the worker and
 /// starts a new one on the current binary, in one call, with no terminal
-/// anywhere in it. Both populations in `R` (§8.11); it CHECKS NOTHING
+/// anywhere in it. Both populations in `RR` (§8.11); it CHECKS NOTHING
 /// itself — it un-stops a stopped session, interrupts a working one, and kills
 /// the session's attach client — so the caller's gates are the whole safety
 /// argument. `--all` is never built.
@@ -1116,11 +1116,11 @@ pub fn parse_backgrounded_id(raw: &str) -> Option<String>;
 /// so the invariant is exact: while this wrapper is running its attach, the
 /// pane is not latched — however the wrapper got there. It used to be cleared
 /// after the `read`, which is the same thing for the operator's enter and wrong
-/// for the other way a fresh attach reaches a latched pane: §8.11's `R` respawns
+/// for the other way a fresh attach reaches a latched pane: §8.11's `RR` respawns
 /// the agent (latching the pane as its attach exits) and then respawns THIS
 /// command into the same pane, and `respawn-pane -k` keeps pane options — so a
 /// pane holding a healthy attach was left permanently marked as parked.
-/// Measured live before the fix: after an `R` that restarted its agent, `%1`
+/// Measured live before the fix: after an `RR` that restarted its agent, `%1`
 /// ran `claude attach` normally and `#{@ccmux_detached}` was `1`. `s` still
 /// leaves the latch standing forever, because it breaks OUT of the loop — and
 /// RE-WRITES it as `shell` on the way out, after `done` and before the `exec`,
@@ -1802,7 +1802,7 @@ operator's shell from there. The map entry stays —
 ccmux opened that pane, `x` is the only way ccmux can close what ccmux opened,
 and `reconcile` still drops only DEAD panes. What stops is every claim built on
 the entry: `App::rebuild_open` marks it `attached: false`, so `is_open`'s `▌`
-(§6.4), the tab badge, `Enter`'s jump (§8.4) and `R`'s licence to respawn
+(§6.4), the tab badge, `Enter`'s jump (§8.4) and `RR`'s licence to respawn
 (§8.11) all pass it by, while `App::pane_of_any` — `x`, and only `x` — still
 finds it.
 
@@ -1817,7 +1817,7 @@ ONLY THE PANE MAY CLEAR THE LATCH. §3.3's resume path unsets the option before
 re-running the attach, and it is entitled to: the id it is about to re-attach is
 the one baked into its own command string. So a pane detached and resumed in
 place is `attached` again on the next tick, with its marker, its badge,
-`Enter`'s jump and `R` all restored.
+`Enter`'s jump and `RR` all restored.
 
 ccmux never clears it from the outside, and could not. A pane the operator
 reattaches BY HAND — from the `s` shell, say — stays detached. tmux would report
@@ -1825,7 +1825,7 @@ it as `#{pane_current_command} == claude`, and PROBE-FINDINGS §4 is exactly why
 that is not evidence: a pane's command never identifies WHICH session it is
 showing, so re-claiming on a process name could hand the row a pane attached to
 something else entirely — or a plain `claude` the operator started — and would
-silently re-arm `R` on a pane the operator is now driving by hand. `Enter` opens
+silently re-arm `RR` on a pane the operator is now driving by hand. `Enter` opens
 a fresh pane instead, which is legal (PROBE §3) and cannot mis-attribute
 anything.
 
@@ -1834,7 +1834,7 @@ anything.
 inherits it) and it certainly exists. The session's cwd is deliberately not used: `restart::plan`
 rebuilds the same template from a `PaneEntry` carrying only a short id, so a
 landing directory read off `model::Session` would differ depending on whether
-the pane came from `v`/`s`/`t` or from `R`; and a background session's real
+the pane came from `v`/`s`/`t` or from `RR`; and a background session's real
 directory is a `.claude/worktrees/…` checkout the daemon owns, which is not
 somewhere to drop an operator while an agent is live in it.
 
@@ -2312,7 +2312,8 @@ toggle that hides rows are history.
 | `L` | show `claude logs` for this session (ANSI-stripped) | no |
 | `/` | enter filter mode | no |
 | `r` | force refresh **and** re-assert the layout (§1.3, §1.4) | no |
-| `R` | **restart ccmux in place** — this sidebar, every other tab's sidebar, every ccmux-opened Claude pane, and every agent with a **live worker** that is neither working, blocked nor already stopped, whether or not it has a pane, keeping every window, pane and layout (§8.11) | no |
+| `R` | respawn only the selected Claude session after 500 ms (§8.11) | no |
+| `RR` | **restart ccmux in place** — this sidebar, every other tab's sidebar, every ccmux-opened Claude pane, and every agent with a **live worker** that is neither working, blocked nor already stopped, whether or not it has a pane, keeping every window, pane and layout (§8.11) | no |
 | `w` | toggle **full width**: widen the sidebar to the narrowest width that shows every listed name whole, measured once at the keypress (capped at `WIDTH_MAX`, never below the base width); again for the base width (§1.3) | no |
 | `?` | help overlay | no |
 | `q` | quit the sidebar (sessions and panes untouched) | no |
@@ -2694,7 +2695,7 @@ current values are not re-read over the originals.
 
 **Crash hygiene.** A sidebar that dies with labels up leaves the record
 behind. The window's own next sidebar runs `clear_pick_labels` once, on the
-first tick that resolves it as the window's sidebar (`heal_pick_once`); an `R`
+first tick that resolves it as the window's sidebar (`heal_pick_once`); an `RR`
 gets this for free, because the image it `exec`s is a fresh process. A
 hand-launched second sidebar adopts the real one and does not heal.
 
@@ -2749,7 +2750,7 @@ on. This keeps `Ctrl+X` the only destructive binding in v1 (§8.2).
 
 Step 3 is `pane_of_any`, not `pane_of`, and that is the one place the two
 differ. A pane whose attach has exited is no longer "open" —
-nothing marks it, `Enter` will not jump to it, `R` will not respawn it — but it
+nothing marks it, `Enter` will not jump to it, `RR` will not respawn it — but it
 is still a pane ccmux opened, and `x` is the only way ccmux can close what ccmux
 opened. Refusing there would leave the operator to go find the pane and `exit`.
 
@@ -3017,7 +3018,21 @@ every pane death goes through the R2-gated `kill_pane`. There is likewise no
 tab-cycling key: `Enter` on a row in another tab already switches, and tmux's
 own bindings remain.
 
-### 8.11 `R` — restart the binaries in place
+### 8.11 `R` and `RR` — restart a session or the workspace
+
+In Normal mode, `R` captures the selected session and starts a 500 ms timer.
+A second `R` within that window consumes both presses and starts the full
+restart below, regardless of the selection. A different key cancels the timer.
+The event loop defers routine polls during the window so a slow poll cannot
+swallow the second press.
+
+On expiry, refresh the pane map and verify the captured Claude UUID and short
+id against a fresh fleet read. Require a live background worker and a restart
+verdict. Skip parked-only sessions. Run `claude respawn <id>` once and rebuild
+only that session's managed attaches, even on a command error. Keep all
+sidebars running. External clients disconnect as with `RR`.
+
+**Full restart (`RR`)**
 
 **AMENDED BY §§12.2, 12.8:** propagate Codex settings but skip all Codex panes/threads.
 
@@ -3027,7 +3042,7 @@ onto the `claude` that is installed now, and nothing else changes. Windows,
 panes, pane ids, geometry and the layout are all preserved.
 
 ```
-THE IMAGE THAT PRESSES `R` KILLS NOTHING.
+THE IMAGE THAT PRESSES `RR` KILLS NOTHING.
 1. degraded -> flash "not inside tmux — restart unavailable" (Warn); return Redraw
 2. exe = restart::exe_path() or flash "cannot find the ccmux binary — not restarting" (Error); return Redraw
 3. restart::probe(exe): RUN it with --codex-url= --codex-token-file= --version;
@@ -3115,7 +3130,7 @@ THE IMAGE THAT COMES UP DOES THE REST — it is the proof the binary runs.
 
 **Processes and scope.** `exec` replaces this sidebar. `respawn-pane -k`
 replaces other sidebars and managed Claude clients while preserving pane ids
-and layout. Claude workers run independently of their clients, so `R` calls
+and layout. Claude workers run independently of their clients, so `RR` calls
 `claude respawn <id>` once per eligible session to pick up the current binary.
 
 *Scope: the paned agents* — `Plan::agent_ids` deduplicates the short ids of
@@ -3161,7 +3176,7 @@ until it next stops.
 **Paneless liveness.** `pid` present ⟺ a worker is running
 (PROBE-FINDINGS §1); 9 of the operator's 16 rows carry `pid: null` and are
 DORMANT — finished, running nothing, old binary or otherwise. Stopping and
-resuming one does not restart it, it STARTS it, so a single `R` scoped on state
+resuming one does not restart it, it STARTS it, so a single `RR` scoped on state
 alone would have spawned nine background workers nobody asked for. Presence
 only: the value stays forbidden as an identity, and `model::Session::pid` is
 read solely through `has_worker()`.
@@ -3205,10 +3220,10 @@ which is the belt that catches a CLI that stops emitting `state: "blocked"`.
 
 **`stopped` is the one verdict the group cannot supply, and it is checked
 first.** `Session::group` files `done` AND `stopped` under **Completed**, both
-correctly — they are both terminal — while `R` must treat them opposite ways: a
+correctly — they are both terminal — while `RR` must treat them opposite ways: a
 `done` session's worker is up and idle, a `stopped` session's worker is gone.
 Reading the group alone made a single `Ctrl+X` reversible by a keypress named
-"restart": the operator stopped a session on purpose, pressed `R` for an
+"restart": the operator stopped a session on purpose, pressed `RR` for an
 unrelated upgrade, and got it back running. It is refused on both counts — there
 is nothing stale to refresh, and resuming it would be an un-stop nobody asked
 for — and it is refused in BOTH populations, since a rule applied to only one
@@ -3220,7 +3235,7 @@ is dead (`claude stop` kills its clients, PROBE-FINDINGS §2), so its pane has r
 its post-attach path and latched `@ccmux_detached` — which puts it in `skipped`,
 never in `targets`. Nothing re-attaches it, so skipping the worker restart actually
 achieves something rather than being undone one phase later. Verified live: a
-working session stopped with one `Ctrl+X` parked its pane, and the `R` that
+working session stopped with one `Ctrl+X` parked its pane, and the `RR` that
 followed neither stopped it nor respawned that pane —
 `restarted 1 sidebar, 1 pane, 2 agents (1 busy, 1 skipped)`, with the session
 still `state: "stopped", pid: null`.
@@ -3262,7 +3277,7 @@ A row without a worker or a failed verification poll counts as `left stopped`
 so the operator knows to check the session. A failed verification ends the pass.
 
 `busy` stays a claim about a RUNNING worker, in both populations — including a
-live paneless agent that is working, which `R` now wants and still refuses.
+live paneless agent that is working, which `RR` now wants and still refuses.
 Sessions that are not running are counted nowhere: a `stopped` row and a
 `pid: null` row are not on the old binary, so there is no exception to report
 about them, and calling either `busy` would tell the operator an agent is
@@ -3276,7 +3291,7 @@ pass (measured: 1.5 s for two agents, 30.5 s against a `claude stop` that hung)
 every key struck at that frozen pane is replayed against a list the operator
 never saw: a buffered `Ctrl+X` arrives with `cx_last_press == None`, so the
 burst guard does not fire, and it stops whatever is on row 0 — the top of the
-Blocked group, which is the agent `R` had just refused to touch.
+Blocked group, which is the agent `RR` had just refused to touch.
 
 *Ordering* — `claude respawn` disconnects existing attach clients. All panes
 of a session wait for its one call to return, then run `claude attach <id>`
@@ -3300,8 +3315,8 @@ The `exec` is still not taken on trust: `restart::probe` RUNS the candidate
 first (§ *Which file to exec*), because the one pane an `exec` can still cost is
 this one.
 
-**`R` restarts the SESSION, not the tab.** The verb exists so that nothing is
-left running the replaced binary, and a per-tab `R` would leave the other tabs
+**`RR` restarts the SESSION, not the tab.** The verb exists so that nothing is
+left running the replaced binary, and a per-tab `RR` would leave the other tabs
 on it with no way to reach them — a process cannot `exec` another process, so
 respawn is the only mechanism available, and it works across tabs exactly as
 well as within one.
@@ -3319,7 +3334,7 @@ A mapped pane whose entry carries no `short_id` has no `claude attach` to
 rebuild, so it is counted as skipped and left running rather than respawned into
 a guess.
 
-The `detached` clause is not a refinement; it is the difference between `R` and
+The `detached` clause is not a refinement; it is the difference between `RR` and
 a data-loss bug. Since §3.3's attach pane outlives its attach — parked on the
 resume prompt, or handed on to the operator's shell from there — a mapped, live
 pane is quite normally a shell the operator has been working in for an hour. The
@@ -3343,7 +3358,7 @@ running image's inode loses its last name and, measured on tmux 3.4 / Linux
 | `exec("/proc/self/exe")` | the dead inode, still open | **runs the OLD binary**, silently |
 | `argv[0]` | `"…/bin/ccmux"` | **runs the NEW binary** |
 
-So `R` re-resolves the binary from `argv[0]` — a PATH the kernel resolves fresh
+So `RR` re-resolves the binary from `argv[0]` — a PATH the kernel resolves fresh
 at exec time — falling back to a `$PATH` lookup for a bare argv[0] and, last, to
 `current_exe()` with the kernel's `" (deleted)"` suffix stripped. The same
 freshly resolved path builds the command the other tabs' sidebars are respawned
@@ -3368,14 +3383,14 @@ refused; that is the conservative direction, and under the
 ordering above a refusal costs one flash.
 
 **No confirmation and no arm.** `Ctrl+X` has a two-press window because its
-second press deletes a session and its git worktree, which has no undo. `R`
+second press deletes a session and its git worktree, which has no undo. `RR`
 kills attach clients, sidebars whose entire state is in tmux window options, and
 workers that are provably not working — and it puts every one of them straight
 back. `claude respawn` preserves the conversation but can reset the live
 worker's display name and start time (PROBE-FINDINGS §2). `claude rm` is `Ctrl+X`'s second press and is reachable
-from nowhere else. The worst an accidental `R` costs is the panes' scrollback
+from nowhere else. The worst an accidental `RR` costs is the panes' scrollback
 and a few seconds. An arm on a recoverable verb is a tax on the common case,
-and the confirm modal it would revive was deleted outright (§8.2). `R` also
+and the confirm modal it would revive was deleted outright (§8.2). `RR` also
 requires Shift, so no adjacent binding reaches it by a slip — `Ctrl-R` falls to
 the `_ if ctrl` catch-all and stays inert.
 
@@ -3389,7 +3404,7 @@ deferred write: `respawn-pane -k` gives that process no chance to flush, so a
 memory only — the poll-quiescing ladder, the `Ctrl+X` window, the filter, the
 scroll position — starts fresh, which is what a restart means.
 
-**Which records `R` plans from.** Every OTHER window's, from a `list-windows`
+**Which records `RR` plans from.** Every OTHER window's, from a `list-windows`
 taken inside `finish_restart` — a fresh read in a fresh process, so a tab that
 appeared or healed since the last tick is seen. For **this** window, `self.map`,
 not the snapshot of `@ccmux_tab_map` that read returns: the in-memory map is
@@ -3413,7 +3428,7 @@ to act. When the tmux reads themselves failed there is no report at all, only
 `cannot read this session's panes — restarted this sidebar only`: counts
 computed from a blank inventory would be worse than none. The agent clause is
 omitted entirely when nothing was in scope, so a session with no Claude panes
-reads exactly as it did before agents were part of `R`. A line wider than the
+reads exactly as it did before agents were part of `RR`. A line wider than the
 sidebar wraps into §6.8's overflow carve rather than truncating; the ordinary
 note is two rows at the 28-column default, and the carve's four rows hold about
 100 columns, so a note carrying most exception clauses can still lose its
@@ -3660,7 +3675,7 @@ blocked Codex rows keep `▲` inside their own provider group.
   while `pane_of_any` still finds it and `reconcile` still keeps it: MAPPED BUT
   NOT ATTACHED, §5.3.
 - `Enter` on such a session takes `act_open`'s branch, not the jump.
-- `R` does not respawn it: `restart::plan` skips it, counts it in
+- `RR` does not respawn it: `restart::plan` skips it, counts it in
   `Plan::detached`, and the footer reports it as skipped — once per pane, even
   when two tabs' maps name it.
 - `Enter` re-reads the pane inventory before it chooses between jumping and
@@ -3942,14 +3957,14 @@ of you. The digit therefore never lies about where the verbs go.
 ### 11.6 `@ccmux_tab_unread` — the unread marks
 
 A row whose agent FINISHED A TURN that nobody has looked at since carries
-§6.4's green row ground. Marks must show in every tab and survive a sidebar restart (`R`,
+§6.4's green row ground. Marks must show in every tab and survive a sidebar restart (`RR`,
 respawn), and only the on-screen sidebar polls, so they live in a shared log,
 built exactly like §11.3's: each window's sidebar writes only its own
 `@ccmux_tab_unread` fragment, and the unread set is a fold of all of them.
 
 **Shape.** The same op (`{provider?, id, add, seq, org}`), the same push
 (except at the cap, under Retirement), fold, compaction, P1, adoption, deferred flush (tick step 6 and `App::shutdown`,
-which also runs before `R`'s exec), cached writer and error flash as
+which also runs before `RR`'s exec), cached writer and error flash as
 `@ccmux_tab_hidden`; `tmux::OpLog<V>` is one type for both. `add: true` is a
 mark, `add: false` is "seen". The version tag is **3** (hidden is 2, the legacy
 set 1), so a fragment read through the wrong field folds to empty. It is the
@@ -4057,7 +4072,7 @@ flushed, there is no pane inventory, and only `Enter`/`v`/`s`/`t` clear a mark.
   never marked. With no ccmux window on screen nothing polls at all, so the
   lag is then unbounded and a turn wholly inside that gap is never marked.
 - Running stamps are in memory: a turn that ends between a sidebar's exit (or
-  `R`'s exec) and the new process's first poll is not marked.
+  `RR`'s exec) and the new process's first poll is not marked.
 - A turn watched to its end can still be marked. The on-screen tab's last
   poll saw the row running and its ladder had grown (up to `IDLE_MAX`); the
   turn ended during the look, and the operator left before that tab polled
@@ -4282,7 +4297,7 @@ pub const HISTORY_DAYS: i64 = 7;
 `main` resolves only non-secret settings; it does no DNS or credential-file
 IO. `first_frame` must already have drawn before preparation. Only Codex's
 PROCESS-START force is gate-conditioned: an offscreen/detached process started
-by the launcher, `t`, heal, or `R` waits for the visibility wake-up edge unless
+by the launcher, `t`, heal, or `RR` waits for the visibility wake-up edge unless
 another force intervenes. Explicit `r`, post-verb, and wake-up forces outrank
 the gate and backoff; they may trigger first preparation too. `prepare` opens
 no app-server connection. Claude's forced first poll is unchanged.
@@ -4313,12 +4328,12 @@ latency remains unbounded. The existing `SLOW_TICK` drain must cover
 preparation plus both providers' polls, discarding keys buffered during a slow
 tick before they can act on the refreshed list. Never move preparation before
 `first_frame` or outside that measured window. No optional automatic token
-re-read is included in v1. `R` is still the global restart; its new process
+re-read is included in v1. `RR` is still the global restart; its new process
 prepares lazily as a consequence of exec, not as the credential-recovery verb.
 The pane wrapper independently reads its token file on each attach attempt.
 
 **Propagate the resolved answer, not the ambient environment.** Launcher
-creation/heal, `t`, self-`R` exec, and other-sidebars' `R` respawns carry the
+creation/heal, `t`, self-`RR` exec, and other-sidebars' `RR` respawns carry the
 effective URL, absolute token-file path, and binary choice. Generated commands
 pass URL/path as quoted `--flag=value` CLI words, so a leading `-` in a
 value cannot become an option. Validate the URL before forwarding: replace any
@@ -4328,7 +4343,7 @@ Set the resolved `CCMUX_CODEX_BIN` for the child. With `env`, use a fixed
 `/bin/sh -c 'exec "$0" "$@"'` trampoline before the executable and argv: `env`
 otherwise mistakes executable paths containing `=` for assignments.
 OFF is explicit: `--codex-url=` overrides a stale URL in tmux's environment.
-`R` probes support for these flags before exec (§8.11), so pre-Codex binaries
+`RR` probes support for these flags before exec (§8.11), so pre-Codex binaries
 are refused even when OFF; dropping the flags would lose that override.
 Defaults which pass the quiet gate propagate as explicit URL/token flags;
 quietly gated OFF propagates the explicit empty URL and token path. A child
@@ -4336,10 +4351,10 @@ therefore never re-evaluates the parent process's default-file decision.
 No token value is forwarded. Existing width/theme/socket/interval and restart
 handoff rules remain. Self-exec canonicalizes these Codex options instead of
 relying on the original argv having contained environment-derived settings.
-As today, `R` gives other sidebars the invoking sidebar's effective settings.
+As today, `RR` gives other sidebars the invoking sidebar's effective settings.
 
 The endpoint is fixed for the workspace. Changing it is not a pane migration;
-use a separate ccmux session for another endpoint. `R` never rewrites the
+use a separate ccmux session for another endpoint. `RR` never rewrites the
 commands of already-open Codex panes.
 
 ### 12.3 Provider, identity, and state (§§0, 3.1–3.5)
@@ -4639,7 +4654,7 @@ For enabled Codex, the due predicate is, in this order:
 
 Track the process-start force separately from the other causes. On any actual
 attempt consume the forces it satisfies, including startup; an initial `r`
-prepares only once. A hidden `R`-respawned sidebar therefore defers Codex's
+prepares only once. A hidden `RR`-respawned sidebar therefore defers Codex's
 startup preparation/poll while Claude still takes its forced first poll.
 The next visibility wake-up forces an attempt. An explicit `r` or post-verb
 force arriving first also runs while hidden. This is the ONLY departure from
@@ -4976,7 +4991,7 @@ pub fn attach_entry_cmd(
 Add `AgentsError::UnsupportedProvider { provider: Provider, verb: &'static str }`
 and `AgentsError::NotConfigured(Provider)`. Provider guards run BEFORE any
 Claude short-ID lookup or subprocess. All Claude stop/delete/respawn gates
-still apply; `R` cannot bypass the provider guard. Dispatch requires an
+still apply; `RR` cannot bypass the provider guard. Dispatch requires an
 explicit provider even when no row is selected. Pure string builders must not
 read a token or connect.
 
@@ -5035,7 +5050,7 @@ is a claim about a ccmux launch, not proof of current thread attachment.
 
 The following table is authoritative for a selected Codex row. Guards for
 unsupported session-targeted verbs precede short-ID checks, modal creation,
-and every Claude call. `a` and `R` remain global verbs.
+and every Claude call. `a` and `RR` remain global verbs.
 
 | Verb | Codex behavior / exact footer text |
 |---|---|
@@ -5049,7 +5064,7 @@ and every Claude call. `a` and `R` remain global verbs.
 | `Ctrl-x` | two-press guarded archive for eligible Idle/Unloaded rows, under the rules below; never stop, interrupt, or hard-delete |
 | `L` | Warn: `Codex logs unavailable in v1 — use the Codex TUI`; no log overlay or history RPC |
 | `a` | open the ordinary Claude new-background prompt (§8.6), capturing `Provider::Claude` and the sidebar's local cwd; no Codex RPC |
-| `R` | global ccmux/Claude restart under the rules below; never a Codex restart |
+| `RR` | global ccmux/Claude restart under the rules below; never a Codex restart |
 | navigation, `/`, `w`, `?`, `q/Esc` | existing behavior, including Codex rows and provider-specific help |
 | `Tab` / `Shift-Tab` | cycle non-empty groups in Blocked, Working, Idle, Completed, Codex order, forward/reverse, wrapping |
 | `c`, `S`, other unbound keys | remain unbound; no new aliases |
@@ -5139,7 +5154,7 @@ map-write rules remain. Codex `x` never sends an interrupt, unsubscribe,
 archive, or stop RPC, even for a Working or Blocked row. The gate probes
 established survival of active work and pending approval after client loss.
 
-**`R` skips every Codex pane before considering attachment or worker state.**
+**`RR` skips every Codex pane before considering attachment or worker state.**
 The fresh-image restart plan may target sidebars and Claude panes only.
 Count live Codex pane IDs once in a separate skipped count, including parked
 ones; do not also count them as detached/unattachable Claude panes. Append
@@ -5209,7 +5224,7 @@ that an unrecognized fragment is not rewritten. An old sidebar reading
 ANOTHER tab's v2 map sees empty and does not write that option, but loses
 cross-tab visibility of ALL its records, including Claude panes. It shows no
 open marker/badge for them, and `Enter`/`v` can open duplicate Claude panes
-instead of finding the existing ones. An old-image `R` also omits those
+instead of finding the existing ones. An old-image `RR` also omits those
 records from `Plan::held`, losing that map-derived protection against its
 headless-agent restart pass; other restart guards still apply.
 
@@ -5432,7 +5447,7 @@ refines the contract; it does not turn unrun experiments into live findings.
   protect a mixed v2 window from an older OWNER adopting it as empty and
   overwriting it on its first map change. Old other-tab readers leave that
   option untouched but cannot see even its Claude panes: markers/badges are
-  missing, `Enter`/`v` may duplicate panes, and an old-image `R` lacks their
+  missing, `Enter`/`v` may duplicate panes, and an old-image `RR` lacks their
   `Plan::held` protection. Other restart guards still apply. §12.9 pins both
   mixed-version limits; test them with fixtures, not a live upgrade experiment.
 - **UNMEASURED:** desktop or differently versioned cross-runtime writers.
@@ -5554,7 +5569,7 @@ have these tests; existing Claude tests remain authoritative except for
   A successful old-client poll does not lift that attach refusal.
 - **Preparation/scheduling/input:** first_frame precedes initial preparation.
   A hidden/quiesced sidebar's PROCESS-START force does not prepare/poll Codex;
-  `Onscreen` or `Unknown` permits it. In a hidden `R`-respawned sidebar,
+  `Onscreen` or `Unknown` permits it. In a hidden `RR`-respawned sidebar,
   Claude still takes its forced first poll. `r` and post-verb Codex forces run
   through a shut gate and both backoffs; either can trigger first preparation.
   Wake-up also forces an attempt. Consume startup on that actual attempt;
@@ -5565,7 +5580,7 @@ have these tests; existing Claude tests remain authoritative except for
   preparation error. `r` retries with no prior client too. Automatic failure
   backoff never resolves DNS or reads a token. A fake slow preparation plus
   polls crosses `SLOW_TICK`; buffered keys, including `Ctrl-x`, drain before
-  dispatch. Test fresh, heal, `t`, and post-`R` paths. Separate provider
+  dispatch. Test fresh, heal, `t`, and post-`RR` paths. Separate provider
   streaks/forces; automatic/startup gate skips change no counters and leave
   the startup force pending. Explicit-`r` diagnostic intent lasts until its
   attempt runs, and its pending delivery then obeys §12.6.
@@ -5578,7 +5593,7 @@ have these tests; existing Claude tests remain authoritative except for
   Exercise legacy and tab-map readers. Simulate both old-reader roles:
   another-tab reader leaves v2 untouched but sees none of its Claude panes,
   loses their marker/badge, can open duplicates through `Enter`/`v`, and
-  contributes none of those records to old `R`'s `Plan::held`. An old OWNER
+  contributes none of those records to old `RR`'s `Plan::held`. An old OWNER
   adopts empty and loses that mixed window's records on its first map change.
   A Claude-only window survives old-owner adoption. Different-provider lookup
   cannot claim a pane; loss of a poll row does not remove a live pane record.
@@ -5601,7 +5616,7 @@ have these tests; existing Claude tests remain authoritative except for
   `Enter/v/s/t/x` retain ownership/focus rules and the seeded-map ordering.
   Snapshot the remote wrapper with hostile path/name inputs, literal command
   substitution, no token bytes, validated latch target, parked retry to the
-  launch ID, rc propagation, and explicit-only shell handoff. `R` plans no
+  launch ID, rc propagation, and explicit-only shell handoff. `RR` plans no
   Codex pane/agent action and counts skips once.
 - **Guarded archive:** every first-press local refusal sends no RPC and opens no
   destructive window: tmux-degraded, unconfigured, Working, Blocked,
@@ -5956,7 +5971,7 @@ narrow  ⇔  narrow_below > 0  ∧  window_cols < narrow_below
 ```
 
 - `--narrow-below <COLS>` defaults to 90; `0` keeps every window wide. It
-  travels in the sidebar argv (`main::sidebar_command`), and `t` and `R`
+  travels in the sidebar argv (`main::sidebar_command`), and `t` and `RR`
   start sidebars from that argv, so every tab shares one threshold. Unlike
   `--width` it is not a session option: a relaunch with a different value
   reaches only the sidebars that relaunch starts, and a running sidebar keeps
@@ -6096,7 +6111,7 @@ even row is used.
 
 **Restarts and crashes.** The record is a window option, written only by that
 window's sidebar (§11.1), and the zoom is the window's; both outlive the
-process. A sidebar that starts in a window with a record (after `R`, or a
+process. A sidebar that starts in a window with a record (after `RR`, or a
 crash while narrow) uses it: still narrow, it carries on from step 3; wide, it
 puts the window back.
 
@@ -6195,11 +6210,11 @@ not spend implementation time re-deriving them.
 | `/proc/<pid>/stat` gives `comm` parenthesized in field 2; ppid is the 2nd whitespace token after the **last** `)`. | Confirmed on a live shell whose ppid was the `kind:"interactive"` pid reported by `claude agents --json`. **Nothing consumes this any more** — §5.4 and the whole /proc walk were removed. |
 | `claude agents --json` output matches PROBE-FINDINGS §1 exactly on the current build (2.1.245), including `id`/`state` absent for `kind:"interactive"`. | Re-read during authoring. |
 | `claude --bg, --background` takes the prompt as a **positional** argument. | `claude --help`. Basis of RULE Q4. |
-| `respawn-pane -k` keeps the pane id, its geometry and the window layout, and replaces only the command. | Across a whole-session `R`: every `%N` unchanged, every `pane_left,top WxH` unchanged, and all three `window_layout` checksums byte-identical (`5e48,…`, `a4a6,…`, `b263,…`). Basis of §8.11. |
-| After the running binary's path is renamed over, `current_exe()` and `readlink /proc/self/exe` both answer `"<path> (deleted)"`, `exec` of that path is `ENOENT`, and `exec("/proc/self/exe")` runs the **old** image; `argv[0]` runs the **new** one. | Measured twice: once with a purpose-built probe, once end-to-end with two ccmux builds carrying distinct trailing image markers. After `R` the sidebar kept pid and start time (`exec` replaces the image, not the process) while `/proc/<pid>/exe` moved from the old inode to the new one. Basis of §8.11's `exe_path`. |
+| `respawn-pane -k` keeps the pane id, its geometry and the window layout, and replaces only the command. | Across a whole-session `RR`: every `%N` unchanged, every `pane_left,top WxH` unchanged, and all three `window_layout` checksums byte-identical (`5e48,…`, `a4a6,…`, `b263,…`). Basis of §8.11. |
+| After the running binary's path is renamed over, `current_exe()` and `readlink /proc/self/exe` both answer `"<path> (deleted)"`, `exec` of that path is `ENOENT`, and `exec("/proc/self/exe")` runs the **old** image; `argv[0]` runs the **new** one. | Measured twice: once with a purpose-built probe, once end-to-end with two ccmux builds carrying distinct trailing image markers. After `RR` the sidebar kept pid and start time (`exec` replaces the image, not the process) while `/proc/<pid>/exe` moved from the old inode to the new one. Basis of §8.11's `exe_path`. |
 | A file can pass `is_file()` **and an execute bit** and still fail `execve`, and a file-mode pre-check cannot tell the difference. | A `chmod -x` failed with `EACCES`; a 22-byte file with mode 755 and `#!/nonexistent/interp` failed with `ENOENT`. Both passed every check `restart::runnable` can make. While the respawns ran BEFORE the `exec`, each one destroyed the other tab's sidebar pane on the way to that error — measured, layout `9e3c,200x50,0,0{34x50,0,0,3,165x50,35,0,2}` collapsing to `ac9f,200x50,0,0,2`. Basis of `probe` and of §8.11's `exec`-first ordering. |
-| Running the candidate is a check a file-mode test is not. With `exec` first and the respawns moved into the new image, a binary that cannot run costs nothing. | Same `#!/nonexistent/interp` file, same rig, after the change: every pane id, every pid and both `window_layout` checksums byte-identical across `R`, and the sidebar flashed `the new ccmux will not start: No such file or directory (os error 2) — not restarting`. |
-| The `exec`-first ordering bounds the damage even when `execve` SUCCEEDS and the new image dies — the case no pre-check can catch. | A file answering `--version` with `ccmux 9.9.9` and exiting 1 otherwise passed `probe`, was `exec`d, and closed only the pane that pressed `R`. The other tab was untouched: sidebar pid `1984234` unchanged, `window_layout` `9e3c,…` byte-identical. Before the change the same binary took every sidebar in the session. |
+| Running the candidate is a check a file-mode test is not. With `exec` first and the respawns moved into the new image, a binary that cannot run costs nothing. | Same `#!/nonexistent/interp` file, same rig, after the change: every pane id, every pid and both `window_layout` checksums byte-identical across `RR`, and the sidebar flashed `the new ccmux will not start: No such file or directory (os error 2) — not restarting`. |
+| The `exec`-first ordering bounds the damage even when `execve` SUCCEEDS and the new image dies — the case no pre-check can catch. | A file answering `--version` with `ccmux 9.9.9` and exiting 1 otherwise passed `probe`, was `exec`d, and closed only the pane that pressed `RR`. The other tab was untouched: sidebar pid `1984234` unchanged, `window_layout` `9e3c,…` byte-identical. Before the change the same binary took every sidebar in the session. |
 | `exec(2)` preserves the pid, which makes a pid-valued handoff token unforgeable by a process that merely inherited it. | `CCMUX_RESTART=<pid>`: the `exec`d image matched and ran one restart pass; the sidebars it respawned inherit nothing and ran none. Pane pids stable across three samples at 2 s intervals — no respawn loop. |
 
 ### A.1 A cautionary note that became RULE R1

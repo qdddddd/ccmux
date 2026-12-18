@@ -178,7 +178,7 @@ pub const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Wall-clock ceiling on one `claude respawn <id>`.
 ///
-/// Bounded for the same reason `stop` is, and it is the same trade: `R` issues
+/// Bounded for the same reason `stop` is, and it is the same trade: `RR` issues
 /// one of these per eligible agent with no operator between them, so an
 /// unbounded wait would let a single wedged `claude` freeze the restart pass
 /// and the sidebar with it. A kill here is as recoverable as a kill on `stop`
@@ -410,7 +410,7 @@ pub fn stop(session: &Session) -> Result<(), AgentsError> {
 }
 
 /// `claude respawn <id>` replaces the worker on the current binary and
-/// disconnects its clients. `R` rebuilds managed attaches after this returns.
+/// disconnects its clients. `RR` rebuilds managed attaches after this returns.
 ///
 /// IT TAKES THE SHORT ID — the same 8-hex `id` `stop` and `attach` take, which
 /// is the reason it replaced the `claude --bg --resume <sessionId>` pair this
@@ -775,11 +775,11 @@ fn pi_pane_cmd(path: &str, new_cwd: Option<&str>) -> String {
 ///
 /// The clear USED to sit after the `read`, on the resume path. Same effect for
 /// the operator's enter, and wrong for the other way a fresh attach reaches a
-/// latched pane: `R` rebuilds the client after replacing the worker, and `respawn-pane -k` keeps PANE OPTIONS. So the wrapper R killed
+/// latched pane: `RR` rebuilds the client after replacing the worker, and `respawn-pane -k` keeps PANE OPTIONS. So the wrapper R killed
 /// had latched the pane on its way out, the new wrapper attached perfectly
 /// well, and the pane was left permanently marked as parked — with no open
-/// marker in the sidebar and, next `R`, skipped as "the operator's shell".
-/// Measured live: after an `R` that restarted its agent, `%1` held a healthy
+/// marker in the sidebar and, next `RR`, skipped as "the operator's shell".
+/// Measured live: after an `RR` that restarted its agent, `%1` held a healthy
 /// `claude attach` and `#{@ccmux_detached}` was `1`. Clearing on the way IN
 /// closes that by construction, whoever started the wrapper.
 ///
@@ -799,7 +799,7 @@ fn pi_pane_cmd(path: &str, new_cwd: Option<&str>) -> String {
 /// session's pane died with the pane on that session's delete, and so did a
 /// pane hand-attached to a DIFFERENT session from the same shell. Both
 /// values still read as detached to everything else — the marker, the badge
-/// and `R`'s skip are unchanged — and `x` still closes a shell pane on the
+/// and `RR`'s skip are unchanged — and `x` still closes a shell pane on the
 /// operator's say-so.
 ///
 /// `[ -n "$TMUX_PANE" ]` is not belt and braces. `set-option -p` with an EMPTY
@@ -816,7 +816,7 @@ fn pi_pane_cmd(path: &str, new_cwd: Option<&str>) -> String {
 /// deliberately NOT used: `restart::plan` rebuilds this exact string from a
 /// `PaneEntry` that carries only a short id, so a landing directory read off
 /// `model::Session` would differ depending on whether the pane came from
-/// `v`/`s`/`t` or from `R` — and a background session's real directory is a
+/// `v`/`s`/`t` or from `RR` — and a background session's real directory is a
 /// `.claude/worktrees/…` checkout the daemon owns, which is not somewhere to
 /// drop an operator with a live agent in it.
 fn claude_attach_cmd(id: &str) -> String {
@@ -1063,7 +1063,7 @@ mod tests {
     /// THE INVARIANT: while this wrapper is running its attach, the pane is not
     /// latched. The clear sits at the TOP of the loop, before the attach, so it
     /// holds on every path that reaches an attach — the first launch, the
-    /// operator's enter, and an `R` that respawned this command into a pane a
+    /// operator's enter, and an `RR` that respawned this command into a pane a
     /// previous wrapper had latched on its way out (`respawn-pane -k` keeps
     /// pane options, so that latch would otherwise stand over a healthy
     /// attach). Enter still re-runs the SAME attach; the loop is what does that.
@@ -1448,7 +1448,7 @@ mod tests {
         let argv = test_spawn::calls();
         assert!(
             !argv.iter().any(|c| c.iter().any(|a| a == "--all" || a == "--resume")),
-            "`R` must never build `respawn --all` or `--bg --resume`: {argv:?}"
+            "`RR` must never build `respawn --all` or `--bg --resume`: {argv:?}"
         );
     }
 

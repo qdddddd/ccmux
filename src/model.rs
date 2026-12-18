@@ -200,7 +200,7 @@ pub struct Session {
     /// worker count exactly. So `pid` present ⟺ a live worker, and the value
     /// is never looked at.
     ///
-    /// `R` needs exactly that and nothing weaker (SPEC §8.11, *the paneless
+    /// `RR` needs exactly that and nothing weaker (SPEC §8.11, *the paneless
     /// agents*). A `pid: null` row is DORMANT — not running an old `claude`,
     /// not running at all — and "restarting" it would SPAWN a worker the
     /// operator never asked for. `restart::headless_targets` therefore refuses
@@ -925,7 +925,7 @@ mod tests {
 
     /// THE LIVENESS PREDICATE, and the three shapes the CLI answers it in.
     ///
-    /// `R`'s paneless population turns entirely on this one bit (SPEC §8.11):
+    /// `RR`'s paneless population turns entirely on this one bit (SPEC §8.11):
     /// a row with a worker may be restarted, a row without one is DORMANT and
     /// restarting it would spawn a process the operator never asked for. Both
     /// ways of saying "no worker" — the key absent, and the key present as

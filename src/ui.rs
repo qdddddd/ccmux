@@ -1096,12 +1096,13 @@ const HINTS: &[(&str, &str)] = &[
     ("a", "new"),
     ("L", "logs"),
     ("/", "filter"),
-    // LAST, deliberately. `R` is an upgrade verb pressed once after a
+    // LAST, deliberately. `RR` is an upgrade verb pressed once after a
     // `cargo install`, not a working verb, so it must not evict a pair an
     // operator uses every minute. At the default width (and at 34) it never
     // renders, and is discovered through `?` and the README exactly as `t`
     // and `C-x` already are.
     ("R", "restart"),
+    ("RR", "restart all"),
 ];
 /// The hint line in the narrow layout (§13.8): `⏎` shows a session in the
 /// list's place, and splitting means nothing when one pane shows at a time,
@@ -1116,6 +1117,7 @@ const NARROW_HINTS: &[(&str, &str)] = &[
     ("L", "logs"),
     ("/", "filter"),
     ("R", "restart"),
+    ("RR", "restart all"),
 ];
 /// Pinned to the rail at every width that can hold it.
 const HELP_HINT: &str = "? help";
@@ -1310,7 +1312,8 @@ const KEYS: &[(&str, &str)] = &[
     ("u", "undo the last hide"),
     ("/", "filter"),
     ("r", "refresh + re-even panes"),
-    ("R", "restart ccmux + agents"),
+    ("R", "restart selected"),
+    ("RR", "restart ccmux + agents"),
     ("w", "toggle full width"),
     ("?", "this help"),
     ("q", "quit sidebar"),
@@ -1327,7 +1330,7 @@ const CODEX_KEYS: &[(&str, &str)] = &[
     ("v/s/t", "open Codex TUI"),
     ("x", "close pane; work stays"),
     ("", "on server"),
-    ("R", "Codex panes skipped"),
+    ("RR", "Codex panes skipped"),
     ("a", "new Codex session"),
     ("map", "records launch target"),
     ("", "/resume /new /fork"),
@@ -1662,7 +1665,7 @@ mod tests {
                 Kind::Background => Some(format!("{n:08x}")),
                 Kind::Interactive => None,
             },
-            // Nothing the sidebar DRAWS reads the worker — `R`'s scope does,
+            // Nothing the sidebar DRAWS reads the worker — `RR`'s scope does,
             // and that is tested where the scope lives.
             pid: None,
             session_id: format!("uuid-{n:04}"),
@@ -1756,12 +1759,13 @@ mod tests {
             should_quit: false,
             // Rendering never dispatches; a panic here is a rendering test
             // reaching into `agents`, which must be impossible.
+            restart_press: None,
             pending_restart: None,
             respawn: |_, _, _| panic!("ui test reached respawn_pane"),
             kill_pane: |_, _| panic!("ui test reached kill_pane"),
             probe: |_| panic!("ui test reached restart::probe"),
             dispatch: |_, _, _| panic!("ui test reached dispatch_background"),
-            // `ui` draws; it never restarts anything. Both `R` seams panic so
+            // `ui` draws; it never restarts anything. Both `RR` seams panic so
             // a rendering test that somehow reached the agent pass would say
             // so rather than shelling out to the operator's live `claude`.
             agents_poll: || panic!("ui test reached agents::poll"),
@@ -3346,19 +3350,14 @@ mod tests {
         assert!(dump.contains("open in a new tab"), "{dump}");
     }
 
-    /// `R` is documented in both places an operator looks, and the 34-column
+    /// `RR` is documented in both places an operator looks, and the 34-column
     /// footer is unchanged by it — the pair sits last, below every working verb.
     #[test]
     fn the_help_overlay_and_footer_document_the_restart_key() {
         assert!(KEYS.iter().any(|(k, a)| *k == "R" && a.contains("restart")));
-        // The agents are the population `R` used to miss, and the overlay is
-        // where an operator finds out that pressing it touches them at all.
-        assert!(
-            KEYS.iter().any(|(k, a)| *k == "R" && a.contains("agents")),
-            "the help overlay does not say `R` restarts agents"
-        );
+        assert!(KEYS.iter().any(|(k, a)| *k == "RR" && a.contains("agents")));
         assert!(HINTS.iter().any(|(k, a)| *k == "R" && *a == "restart"));
-        assert_eq!(HINTS.last().map(|(k, _)| *k), Some("R"), "`R` is the last pair");
+        assert_eq!(HINTS.last().map(|(k, _)| *k), Some("RR"), "`RR` is the last pair");
 
         let mut app = app_with(many(3));
         app.mode = Mode::Help;
@@ -3368,7 +3367,7 @@ mod tests {
 
         // The label survives the 34-column overlay uncut: the key column is 10
         // wide and the body 32, which leaves 22 for a 22-column label. At the
-        // 28-column default the overlay is one column, `R` + space + label in 24
+        // 28-column default the overlay is one column, `RR` + space + label in 24
         // of 26.
         app.mode = Mode::Help;
         for w in [34u16, crate::WIDTH_DEFAULT] {
