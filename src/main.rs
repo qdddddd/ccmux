@@ -1343,7 +1343,7 @@ mod tests {
     #[test]
     fn the_readme_documents_restart_and_delete_scope() {
         const README: &str = include_str!("../README.md");
-        assert!(README.contains("`R` and `RR` run `claude respawn` only on idle or done agents"));
+        assert!(README.contains("`RR` runs `claude respawn` only on idle or done agents"));
         assert!(!README.contains("`RR` also runs `claude stop`"));
         assert!(
             README.contains("the only verb that can **delete** a session"),

@@ -234,7 +234,7 @@ Stop and delete behavior depends on the selected provider.
 | `/` | Filter by name, cwd or short id |
 | `r` | Refresh, and re-assert the layout |
 | `w` | Toggle full width: widen the sidebar to fit the longest name, again to restore |
-| `R` | Respawn the selected Claude session only |
+| `R` | Respawn the selected Claude session, even if it is busy |
 | `RR` | Restart ccmux and idle agents after an upgrade (press twice within 500 ms) |
 | `?` | Help |
 | `q` | Quit the sidebar. Sessions and panes are untouched |
@@ -404,8 +404,9 @@ After `cargo install` or a `claude` upgrade, the running processes still use
 the old binaries. Press `R` twice within 500 ms to restart them in place.
 Windows, panes and layout stay as they are.
 
-Press `R` once to restart only the selected idle or done Claude worker.
-ccmux waits 500 ms for a second `R` before acting. Another key cancels the
+Press `R` once to respawn only the selected Claude background session,
+whatever its state: a working or blocked turn is interrupted, and a stopped
+session starts. ccmux waits 500 ms for a second `R` before acting. Another key cancels the
 pending restart. Only that session's managed panes reconnect. The sidebar
 keeps running. `RR` also works with no Claude row selected.
 
@@ -463,7 +464,8 @@ v2 pane map, including Claude pane records, and strip Codex dismissal tags.
 - On a Pi row, the first `Ctrl-x` offers file deletion. A confirmed second press removes the session file.
 - On an agy row, the first `Ctrl-x` offers deletion. A confirmed second press
   runs `agy conversations clean`, which removes the conversation and its subagents.
-- `R` and `RR` run `claude respawn` only on idle or done agents. Neither deletes a session.
+- `RR` runs `claude respawn` only on idle or done agents. `R` respawns the
+  selected session in any state. Neither deletes a session.
 - Every tmux command is scoped to the ccmux session. Panes in your other
   sessions are never touched.
 

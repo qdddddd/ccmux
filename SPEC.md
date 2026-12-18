@@ -2312,7 +2312,7 @@ toggle that hides rows are history.
 | `L` | show `claude logs` for this session (ANSI-stripped) | no |
 | `/` | enter filter mode | no |
 | `r` | force refresh **and** re-assert the layout (§1.3, §1.4) | no |
-| `R` | respawn only the selected Claude session after 500 ms (§8.11) | no |
+| `R` | respawn only the selected Claude session after 500 ms, in any state (§8.11) | no |
 | `RR` | **restart ccmux in place** — this sidebar, every other tab's sidebar, every ccmux-opened Claude pane, and every agent with a **live worker** that is neither working, blocked nor already stopped, whether or not it has a pane, keeping every window, pane and layout (§8.11) | no |
 | `w` | toggle **full width**: widen the sidebar to the narrowest width that shows every listed name whole, measured once at the keypress (capped at `WIDTH_MAX`, never below the base width); again for the base width (§1.3) | no |
 | `?` | help overlay | no |
@@ -3026,11 +3026,12 @@ restart below, regardless of the selection. A different key cancels the timer.
 The event loop defers routine polls during the window so a slow poll cannot
 swallow the second press.
 
-On expiry, refresh the pane map and verify the captured Claude UUID and short
-id against a fresh fleet read. Require a live background worker and a restart
-verdict. Skip parked-only sessions. Run `claude respawn <id>` once and rebuild
-only that session's managed attaches, even on a command error. Keep all
-sidebars running. External clients disconnect as with `RR`.
+On expiry, require a Claude background row with a short id and a fresh pane
+map, then run `claude respawn <id>` on the captured row once and rebuild only
+that session's managed attaches, even on a command error. The single press is
+FORCED: no fleet re-read and no state verdict, so a working or blocked turn is
+interrupted and a stopped session starts. Keep all sidebars running. External
+clients disconnect as with `RR`.
 
 **Full restart (`RR`)**
 

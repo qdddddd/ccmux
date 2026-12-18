@@ -3430,10 +3430,12 @@ impl App {
         true
     }
 
-    /// The single-session restart: one `claude respawn`, then only that
-    /// session's managed panes reattach. Same gates as `RR`'s agent pass —
-    /// fresh pane reads, a fresh fleet row that still matches the captured
-    /// one, a live worker, and an idle or done verdict. No sidebar restarts.
+    /// The single-session restart: one `claude respawn` on the row captured
+    /// at the first press, then only that session's managed panes reattach.
+    /// FORCED: no state gate, because the operator named this one session. A
+    /// working or blocked turn is interrupted and a stopped session starts.
+    /// The fresh pane read stays, since the reattach needs it. No sidebar
+    /// restarts.
     fn restart_selected(&mut self, row: &Session) {
         if !self.panes_fresh || !self.tabs_fresh {
             self.flash("cannot read panes — not restarting", MsgLevel::Warn);
@@ -3444,33 +3446,12 @@ impl App {
             return;
         };
         let plan = restart::plan(&self.restart_tabs(), &self.panes, self.own_pane.as_ref());
-        let targets = plan.targets.iter().filter(|t| {
-            matches!(&t.role, Role::Claude { entry } if entry.short_id == id)
-        }).collect::<Vec<_>>();
-        if targets.is_empty() && (plan.held.contains(id) || plan.held.contains(&row.session_id)) {
-            self.flash(format!("{id} detached — not restarting"), MsgLevel::Warn);
-            return;
-        }
-        let Ok(fleet) = (self.agents_poll)() else {
-            self.flash("cannot read Claude sessions — not restarting", MsgLevel::Warn);
-            return;
-        };
-        let Some(session) = fleet.sessions.iter().find(|s| {
-            s.provider == Provider::Claude && s.kind == model::Kind::Background
-                && s.session_id == row.session_id && s.id == row.id && s.has_worker()
-        }) else {
-            self.flash(format!("{id} no live worker — not restarted"), MsgLevel::Warn);
-            return;
-        };
-        match restart::agent_verdict(session) {
-            restart::Verdict::Restart => {}
-            restart::Verdict::Busy => return self.flash(format!("{id} busy — not restarted"), MsgLevel::Warn),
-            restart::Verdict::NotRunning => return self.flash(format!("{id} stopped — not restarted"), MsgLevel::Warn),
-        }
-        let result = (self.agents_respawn)(session);
+        let result = (self.agents_respawn)(row);
         let mut failed = 0;
-        for target in targets {
-            self.respawn_target(target, None, &mut failed);
+        for target in &plan.targets {
+            if matches!(&target.role, Role::Claude { entry } if entry.short_id == id) {
+                self.respawn_target(target, None, &mut failed);
+            }
         }
         let (mut message, mut level) = match result {
             Ok(()) => (format!("restarted {id}"), MsgLevel::Info),
@@ -11775,26 +11756,29 @@ mod tests {
         let second = live(bg("bbbbbbbb", "b", State::Done));
         load(&mut a, vec![first.clone()]);
         a.on_key(press('R'));
-        load(&mut a, vec![second.clone()]);
-        fleet(vec![Ok(vec![first, second])]);
+        load(&mut a, vec![second]);
         let (_, row) = a.restart_press.take().unwrap();
         a.restart_selected(&row.unwrap());
-        assert_eq!(order(), vec!["poll", "respawn-agent aaaaaaaa", "respawn %2"]);
+        assert_eq!(order(), vec!["respawn-agent aaaaaaaa", "respawn %2"]);
         assert!(a.pending_restart.is_none());
     }
 
     #[test]
-    fn single_r_rechecks_a_paneless_worker_before_respawning() {
+    fn single_r_respawns_the_selected_session_in_any_state() {
         let mut a = app();
         restartable(&mut a);
-        let row = live(bg("cccccccc", "c", State::Done));
-        fleet(vec![
-            Ok(vec![live(bg("cccccccc", "c", State::Blocked))]),
-            Ok(vec![bg("cccccccc", "c", State::Done)]),
-            Ok(vec![row.clone()]),
-        ]);
-        for _ in 0..3 { a.restart_selected(&row); }
-        assert_eq!(order(), vec!["poll", "poll", "poll", "respawn-agent cccccccc"]);
+        for row in [
+            live(bg("cccccccc", "c", State::Working)),
+            live(bg("dddddddd", "d", State::Blocked)),
+            bg("eeeeeeee", "e", State::Stopped),
+        ] {
+            a.restart_selected(&row);
+        }
+        assert_eq!(
+            order(),
+            vec!["respawn-agent cccccccc", "respawn-agent dddddddd", "respawn-agent eeeeeeee"],
+            "no poll and no verdict gate"
+        );
     }
 
     #[test]
