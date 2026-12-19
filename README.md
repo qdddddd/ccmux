@@ -277,8 +277,8 @@ Focusing the sidebar any other way leaves the cursor alone.
 Claude rows list only background sessions: those started with `claude --bg` or `a`.
 Interactive Claude sessions cannot be attached into a split, so they are left out.
 
-Groups run **Blocked**, **Working**, **Idle**, **Completed**, **Codex**, **Pi**,
-**agy**. The first four contain Claude rows. Codex, Pi and agy each have their
+Groups run **Blocked**, **Working**, **Idle**, **Completed**, **Pi**, **Codex**,
+**agy**. The first four contain Claude rows. Pi, Codex and agy each have their
 own group.
 Empty groups have no header.
 

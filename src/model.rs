@@ -115,9 +115,9 @@ pub enum Group {
     Working = 1,
     Idle = 2,
     Completed = 3,
-    /// All Codex states stay together, after the four Claude groups.
-    Codex = 4,
-    Pi = 5,
+    Pi = 4,
+    /// All Codex states stay together.
+    Codex = 5,
     Agy = 6,
 }
 
@@ -128,14 +128,14 @@ impl Group {
             Group::Working => "Working",
             Group::Idle => "Idle",
             Group::Completed => "Completed",
-            Group::Codex => "Codex",
             Group::Pi => "Pi",
+            Group::Codex => "Codex",
             Group::Agy => "agy",
         }
     }
 
     pub fn all() -> [Group; 7] {
-        [Group::Blocked, Group::Working, Group::Idle, Group::Completed, Group::Codex, Group::Pi, Group::Agy]
+        [Group::Blocked, Group::Working, Group::Idle, Group::Completed, Group::Pi, Group::Codex, Group::Agy]
     }
 
     /// SPEC §3.1 surface. `App::cycle_group` walks `rows`' header positions
@@ -146,9 +146,9 @@ impl Group {
             Group::Blocked => Group::Working,
             Group::Working => Group::Idle,
             Group::Idle => Group::Completed,
-            Group::Completed => Group::Codex,
-            Group::Codex => Group::Pi,
-            Group::Pi => Group::Agy,
+            Group::Completed => Group::Pi,
+            Group::Pi => Group::Codex,
+            Group::Codex => Group::Agy,
             Group::Agy => Group::Blocked,
         }
     }
@@ -158,12 +158,12 @@ impl Group {
     pub fn prev(self) -> Group {
         match self {
             Group::Blocked => Group::Agy,
-            Group::Agy => Group::Pi,
-            Group::Pi => Group::Codex,
-            Group::Working => Group::Blocked,
-            Group::Idle => Group::Working,
+            Group::Agy => Group::Codex,
+            Group::Codex => Group::Pi,
+            Group::Pi => Group::Completed,
             Group::Completed => Group::Idle,
-            Group::Codex => Group::Completed,
+            Group::Idle => Group::Working,
+            Group::Working => Group::Blocked,
         }
     }
 }
@@ -513,7 +513,7 @@ pub enum Row {
 }
 
 /// Build the flat render list: for each group in Blocked, Working, Idle,
-/// Completed, Codex order, emit a `Header` (only if it has matching sessions) followed
+/// Completed, Pi, Codex, agy order, emit a `Header` (only if it has matching sessions) followed
 /// by its `Session` rows. Groups after the first are preceded by a `Spacer`.
 ///
 /// Filtering: case-insensitive substring of `filter` against
@@ -1118,25 +1118,28 @@ mod tests {
         assert_eq!(Group::Working.title(), "Working");
         assert_eq!(Group::Idle.title(), "Idle");
         assert_eq!(Group::Completed.title(), "Completed");
+        assert_eq!(Group::Pi.title(), "Pi");
         assert_eq!(Group::Codex.title(), "Codex");
+        assert_eq!(Group::Agy.title(), "agy");
         assert_eq!(
             Group::all(),
-            [Group::Blocked, Group::Working, Group::Idle, Group::Completed, Group::Codex, Group::Pi, Group::Agy]
+            [Group::Blocked, Group::Working, Group::Idle, Group::Completed, Group::Pi, Group::Codex, Group::Agy]
         );
         assert_eq!(Group::Blocked.next(), Group::Working);
         assert_eq!(Group::Working.next(), Group::Idle);
-        assert_eq!(Group::Completed.next(), Group::Codex);
-        assert_eq!(Group::Codex.next(), Group::Pi);
-        assert_eq!(Group::Pi.next(), Group::Agy);
+        assert_eq!(Group::Completed.next(), Group::Pi);
+        assert_eq!(Group::Pi.next(), Group::Codex);
+        assert_eq!(Group::Codex.next(), Group::Agy);
         assert_eq!(Group::Agy.next(), Group::Blocked);
         assert_eq!(Group::Blocked.prev(), Group::Agy);
-        assert_eq!(Group::Agy.prev(), Group::Pi);
-        assert_eq!(Group::Pi.prev(), Group::Codex);
-        assert_eq!(Group::Codex.prev(), Group::Completed);
+        assert_eq!(Group::Agy.prev(), Group::Codex);
+        assert_eq!(Group::Codex.prev(), Group::Pi);
+        assert_eq!(Group::Pi.prev(), Group::Completed);
         assert_eq!(Group::Working.prev(), Group::Blocked);
         assert!(Group::Blocked < Group::Working);
         assert!(Group::Working < Group::Idle && Group::Idle < Group::Completed);
-        assert!(Group::Completed < Group::Codex);
+        assert!(Group::Completed < Group::Pi && Group::Pi < Group::Codex);
+        assert!(Group::Codex < Group::Agy);
     }
 
     /// `all()` is the ONE order `build_rows` walks, `next`/`prev` are a second
