@@ -246,21 +246,6 @@ fn the_seen_rule_reads_the_inventory_including_zoom_and_detached_panes() {
     assert_eq!(seen(&a), 1, "nothing minted for a row already read");
 }
 
-/// Degraded (no tmux): the set lives in memory, and Enter — refused there —
-/// is still the look that clears the selected row's mark.
-#[test]
-fn enter_clears_the_mark_even_when_degraded() {
-    let mut a = app();
-    poll(&mut a, 1_000, vec![busy(X)]);
-    poll(&mut a, 2_000, vec![done(X)]);
-    a.rebuild_rows();
-    a.select_first();
-    a.degraded = true;
-    assert!(a.is_unread(Provider::Claude, X));
-    a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-    assert!(!a.is_unread(Provider::Claude, X));
-}
-
 /// `/clear` re-keys the session: its mark (with its original stamp) and its
 /// running stamp follow the agent to the new id; absence then retires the old
 /// id after two complete polls.

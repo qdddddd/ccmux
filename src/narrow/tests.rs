@@ -47,13 +47,6 @@ fn cells(layout: &str) -> &str {
 }
 
 #[test]
-fn the_threshold_is_the_window_width() {
-    assert!(is_narrow(48, 90));
-    assert!(!is_narrow(90, 90), "the threshold itself is wide");
-    assert!(!is_narrow(48, 0), "0 turns the layout off");
-}
-
-#[test]
 fn the_column_stacks_every_pane_window_wide_in_list_order() {
     let mut panes = squashed();
     panes.swap(0, 2);

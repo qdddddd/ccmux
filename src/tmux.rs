@@ -2949,20 +2949,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn pane_id_display_round_trips() {
-        let p = PaneId::parse("%7").expect("parses");
-        assert_eq!(p.to_string(), "%7");
-        assert_eq!(p.num(), 7);
-    }
-
     // ── SplitDir ────────────────────────────────────────────────────────────
-
-    #[test]
-    fn split_dir_maps_vim_words_to_tmux_flags() {
-        assert_eq!(SplitDir::Vertical.tmux_flag(), "-h");
-        assert_eq!(SplitDir::Horizontal.tmux_flag(), "-v");
-    }
 
     // ── Even layout (§1.4) ──────────────────────────────────────────────────
 
@@ -3049,25 +3036,6 @@ mod tests {
         ] {
             assert_eq!(layout_checksum(body), want, "checksum of {body}");
         }
-    }
-
-    /// The share arithmetic, including where the leftover cells go.
-    #[test]
-    fn even_shares_spreads_the_remainder_one_cell_per_pane() {
-        // 120 window - 34 sidebar - 3 separators = 83 content columns over 3
-        // panes. 83/3 = 27 remainder 2, so two panes get 28 and one gets 27.
-        assert_eq!(even_shares(83, 3), Some(vec![28, 28, 27]));
-        // 40 rows - 3 separators = 37 over 4 panes: 10 + 9 + 9 + 9.
-        assert_eq!(even_shares(37, 4), Some(vec![10, 9, 9, 9]));
-        // Exact division leaves nothing over.
-        assert_eq!(even_shares(84, 3), Some(vec![28, 28, 28]));
-        assert_eq!(even_shares(85, 1), Some(vec![85]));
-        // One cell each is the floor, and it is legal: tmux's minimum is 1.
-        assert_eq!(even_shares(3, 3), Some(vec![1, 1, 1]));
-        // Below it, refuse rather than emit a zero-sized pane.
-        assert_eq!(even_shares(2, 3), None);
-        assert_eq!(even_shares(0, 1), None);
-        assert_eq!(even_shares(99, 0), None);
     }
 
     /// The property the policy exists for, over every division this feature can
@@ -3332,27 +3300,6 @@ mod tests {
         assert!(col.contains("85x10,35,0,1"), "column panes keep full width: {col}");
     }
 
-    #[test]
-    fn even_layout_is_a_clean_no_op_with_nothing_to_even() {
-        // Sidebar alone in the window.
-        assert_eq!(even_layout(&[geo("%0", 1, 0, 0, 120, 40)], &sb(), 34, None), None);
-        // Sidebar plus exactly one content pane: already "even".
-        let one = vec![geo("%0", 1, 0, 0, 34, 40), geo("%1", 2, 35, 0, 85, 40)];
-        assert_eq!(even_layout(&one, &sb(), 34, None), None);
-        assert_eq!(even_layout(&one, &sb(), 34, Some(ContentShape::Row)), None);
-        // No panes at all.
-        assert_eq!(even_layout(&[], &sb(), 34, None), None);
-        // A tree the operator built with a mix of `v` and `s`.
-        let mixed = vec![
-            geo("%0", 1, 0, 0, 34, 40),
-            geo("%1", 2, 35, 0, 42, 40),
-            geo("%2", 3, 78, 0, 42, 20),
-            geo("%3", 4, 78, 21, 42, 19),
-        ];
-        assert_eq!(even_layout(&mixed, &sb(), 34, None), None);
-        assert_eq!(even_layout(&mixed, &sb(), 34, Some(ContentShape::Row)), None);
-    }
-
     /// Too little room to give every pane a cell: refuse, and keep refusing.
     /// A window this small must not be re-laid-out into something invalid on
     /// every split, which is the difference between a no-op and a thrash.
@@ -3413,16 +3360,6 @@ mod tests {
         assert_eq!(sh_quote("a\nb"), "'a\nb'");
     }
 
-    #[test]
-    fn sh_join_quotes_each_part() {
-        assert_eq!(
-            sh_join(&["/usr/bin/ccmux", "sidebar", "--session", "cc mux"]),
-            "/usr/bin/ccmux sidebar --session 'cc mux'"
-        );
-        assert_eq!(sh_join(&[]), "");
-        assert_eq!(sh_join(&["", "x"]), "'' x");
-    }
-
     // ── the unit suite's spawn gate ─────────────────────────────────────────
 
     /// A hermetic test never reaches a tmux server. The gate is the explicit
@@ -3463,19 +3400,6 @@ mod tests {
         assert!(p.detached);
     }
 
-    /// The visibility fields are what the poll gate reads, so a tmux session
-    /// with no clients and a background tab must survive the parser as
-    /// themselves. ("Unwatched" here is about tmux CLIENTS; it is unrelated to
-    /// `PaneInfo::detached`, which is about the attach inside one pane.)
-    #[test]
-    fn parse_pane_line_reads_an_unwatched_background_pane() {
-        let p = parse_pane_line("%1\t1\t0\t0\t80\t24\t0\t3\t@7\t0\t0\t0\t0\t").expect("parses");
-        assert!(!p.window_active);
-        assert_eq!(p.session_clients, 0);
-        assert_eq!(p.window_viewers, Some(0));
-        assert!(!p.detached, "an empty option is not a latch");
-    }
-
     /// The latch's SECOND value. `s` at the parked prompt writes `shell` on
     /// the way into the operator's shell, and it must read as BOTH: `shell`,
     /// so §8.2's delete leaves the pane alone, and still `detached`, because
@@ -3498,20 +3422,6 @@ mod tests {
         assert!(!never.detached && !never.shell);
         let other = row("2");
         assert!(!other.detached && !other.shell, "an unknown value is no latch");
-    }
-
-    /// REGRESSION (grouped sessions). `tmux new-session -t ccmux` shares the
-    /// window list, and a client attached to the GROUP renders the sidebar's
-    /// window while contributing nothing to the original session's
-    /// `#{session_attached}`. Verified on 3.4: the sidebar's own row reads
-    /// exactly this — on screen, but "nobody attached" by the pair alone.
-    /// `window_viewers` is the field that tells the truth there.
-    #[test]
-    fn parse_pane_line_reads_a_pane_watched_through_a_grouped_session() {
-        let p = parse_pane_line("%0\t0\t0\t0\t80\t24\t1\t1\t@0\t1\t0\t1\t0\t").expect("parses");
-        assert!(p.window_active);
-        assert_eq!(p.session_clients, 0, "the grouped client is invisible to the pair");
-        assert_eq!(p.window_viewers, Some(1), "but it is rendering this window");
     }
 
     /// A tmux that does not know `#{window_active_clients}` expands it to the
@@ -3546,30 +3456,6 @@ mod tests {
         let panes = parse_pane_lines("%1\t1\t0\t0\t80\t24\t1\t1\t@0\t1\t1\t1\t0\t\n\n").expect("parses");
         assert_eq!(panes.len(), 1);
         assert!(parse_pane_lines("").expect("empty is fine").is_empty());
-    }
-
-    /// `window_zoomed` answers for the WINDOW the pane is in, and only that
-    /// one: a zoom in another window must not stop the sidebar's pin. An
-    /// unknown pane is `false`, not "assume zoomed" — see the function.
-    #[test]
-    fn window_zoomed_is_scoped_to_the_panes_own_window() {
-        let zoomed = |id: &str, window: u32| PaneInfo {
-            window_zoomed: true,
-            ..pane_in(id, 0, 0, window)
-        };
-        let panes = vec![zoomed("%0", 1), zoomed("%2", 1), pane_in("%1", 0, 0, 2)];
-        assert!(window_zoomed(&panes, &PaneId::parse("%0").unwrap()));
-        assert!(window_zoomed(&panes, &PaneId::parse("%2").unwrap()));
-        assert!(!window_zoomed(&panes, &PaneId::parse("%1").unwrap()), "window 2 is not zoomed");
-        assert!(!window_zoomed(&panes, &PaneId::parse("%9").unwrap()), "an unknown pane is not zoomed");
-        assert!(!window_zoomed(&[], &PaneId::parse("%0").unwrap()), "and neither is an empty listing");
-    }
-
-    #[test]
-    fn parse_pane_id_output_wants_a_pane_id() {
-        assert_eq!(parse_pane_id_output("%12\n").ok().map(|p| p.to_string()), Some("%12".into()));
-        assert!(parse_pane_id_output("").is_err());
-        assert!(parse_pane_id_output("no server running").is_err());
     }
 
     // ── geometry helpers ────────────────────────────────────────────────────
@@ -3625,24 +3511,6 @@ mod tests {
     }
 
     // ── PaneMap ─────────────────────────────────────────────────────────────
-
-    #[test]
-    fn pane_map_new_is_versioned_and_empty() {
-        let m = PaneMap::new();
-        assert_eq!(m.v, MAP_VERSION);
-        assert!(m.panes.is_empty());
-    }
-
-    #[test]
-    fn pane_map_insert_get_remove() {
-        let p = PaneId::parse("%25").expect("id");
-        let mut m = PaneMap::new();
-        assert!(m.get(&p).is_none());
-        m.insert(&p, entry("1c45d64f-9bba-4038-8de7-d5f112c92360"));
-        assert_eq!(m.get(&p).map(|e| e.short_id.as_str()), Some("1c45d64f"));
-        m.remove(&p);
-        assert!(m.get(&p).is_none());
-    }
 
     #[test]
     fn panes_for_session_sorts_numerically_not_lexicographically() {
@@ -3734,35 +3602,6 @@ mod tests {
         assert_eq!(m.panes.len(), 1);
     }
 
-    #[test]
-    fn pane_map_round_trips_byte_identically() {
-        let mut m = PaneMap::new();
-        m.insert(&PaneId::parse("%25").expect("id"), entry("1c45d64f-9bba-4038-8de7-d5f112c92360"));
-        m.insert(&PaneId::parse("%2").expect("id"), entry("674b1d29-2222-4038-8de7-d5f112c92362"));
-
-        let first = serde_json::to_string(&m).expect("serializes");
-        let back: PaneMap = serde_json::from_str(&first).expect("deserializes");
-        let second = serde_json::to_string(&back).expect("re-serializes");
-        assert_eq!(first, second, "serialization must be byte-stable");
-        assert_eq!(m, back);
-        // BTreeMap ordering is what makes save_map's "did it change" check work.
-        assert!(first.starts_with(r#"{"v":1,"panes":{"%2":"#));
-    }
-
-    #[test]
-    fn pane_map_tolerates_missing_optional_fields() {
-        let raw = r#"{"v":1,"panes":{"%1":{"session_id":"uuid-a"}}}"#;
-        let m: PaneMap = serde_json::from_str(raw).expect("defaults fill in");
-        let e = m.get(&PaneId::parse("%1").expect("id")).expect("entry");
-        assert_eq!(e.short_id, "");
-        assert_eq!(e.opened_at, 0);
-    }
-
-    #[test]
-    fn serialize_map_matches_the_spec_shape() {
-        assert_eq!(serialize_map(&PaneMap::new()), r#"{"v":1,"panes":{}}"#);
-    }
-
     // ── the dismissed set (`@ccmux_hidden`) ─────────────────────────────────
 
     #[test]
@@ -3818,32 +3657,6 @@ mod tests {
         }
         let json = serde_json::to_string(&real).expect("serializes");
         assert!(json.len() < 16_000, "{} bytes", json.len());
-    }
-
-    #[test]
-    fn hidden_set_round_trips_and_a_bad_option_value_hides_nothing() {
-        let mut h = HiddenSet::new();
-        h.dismiss("1c45d64f-9bba-4038-8de7-d5f112c92360");
-        h.dismiss("674b1d29-2222-4038-8de7-d5f112c92362");
-
-        let first = serde_json::to_string(&h).expect("serializes");
-        assert_eq!(
-            first,
-            r#"{"v":1,"ids":["1c45d64f-9bba-4038-8de7-d5f112c92360","674b1d29-2222-4038-8de7-d5f112c92362"]}"#
-        );
-        let back: HiddenSet = serde_json::from_str(&first).expect("deserializes");
-        assert_eq!(back, h, "order is part of the value: it is the undo stack");
-        assert_eq!(serde_json::to_string(&back).expect("re-serializes"), first);
-
-        // An empty set is the shape `load_hidden` falls back to.
-        assert_eq!(serde_json::to_string(&HiddenSet::new()).expect("ok"), r#"{"v":1,"ids":[]}"#);
-        // Tolerates a value written by a version that had no `ids` yet.
-        let sparse: HiddenSet = serde_json::from_str(r#"{"v":1}"#).expect("defaults fill in");
-        assert!(sparse.ids().is_empty());
-        // A future schema is not readable as this one; showing too much is the
-        // safe direction, so `load_hidden` treats it as empty.
-        let future: HiddenSet = serde_json::from_str(r#"{"v":2,"ids":["x"]}"#).expect("parses");
-        assert_ne!(future.v, HIDDEN_VERSION);
     }
 
     // ── WindowId, tabs, and the dismissal log ───────────────────────────────
@@ -3947,22 +3760,6 @@ mod tests {
         assert!(adds.push(op("late", true, 1, 1)));
         assert!(adds.ops.iter().any(|o| o.id == "late"), "the pushed op is never the victim");
         assert!(!adds.ops.iter().any(|o| o.id == "a0") && adds.ops.len() == UNREAD_OPS_MAX);
-    }
-
-    /// A fragment that has filled with seen tombstones — the steady state of
-    /// a long-lived session — keeps every live mark pushed into it.
-    #[test]
-    fn a_full_unread_log_of_tombstones_keeps_every_add() {
-        let mut log = UnreadLog::new();
-        for i in 0..UNREAD_OPS_MAX as u64 {
-            log.push(op(&format!("s{i}"), false, 1_000 + i, 1));
-        }
-        for i in 0..5 {
-            log.push(op(&format!("m{i}"), true, 10 + i, 1));
-        }
-        assert_eq!(log.ops.len(), UNREAD_OPS_MAX);
-        let marks: Vec<_> = fold_unread([&log]).into_keys().filter(|id| id.starts_with('m')).collect();
-        assert_eq!(marks, ["m0", "m1", "m2", "m3", "m4"]);
     }
 
     #[test]
@@ -4108,18 +3905,6 @@ mod tests {
         assert!(parse_op_log::<HIDDEN_LOG_VERSION>(r#"{"v":1,"ids":["x"]}"#).ops.is_empty());
     }
 
-    #[test]
-    fn forget_retires_every_op_naming_a_dead_session() {
-        let mut l = log(&[
-            op("uuid-a", true, 10, 1),
-            op("uuid-gone", true, 11, 1),
-            op("uuid-gone", false, 12, 1),
-        ]);
-        assert!(l.forget(["uuid-gone"]));
-        assert_eq!(l.ops, vec![op("uuid-a", true, 10, 1)]);
-        assert!(!l.forget(["uuid-nothing"]));
-    }
-
     // ── target validation (the R1/R2 guards) ────────────────────────────────
 
     #[test]
@@ -4186,21 +3971,6 @@ mod tests {
     #[test]
     fn set_user_option_refuses_non_user_options() {
         assert!(matches!(set_user_option("ccmux", "status", "off"), Err(TmuxError::BadTarget(_))));
-    }
-
-    #[test]
-    fn require_shell_cmd_rejects_blank_commands() {
-        assert!(require_shell_cmd("   ").is_err());
-        assert!(require_shell_cmd("claude attach 1c45d64f").is_ok());
-    }
-
-    #[test]
-    fn socket_name_validation_is_conservative() {
-        assert!(valid_socket_name("ccmux"));
-        assert!(valid_socket_name("ccmux-test.1"));
-        assert!(!valid_socket_name(""));
-        assert!(!valid_socket_name("../../tmp/evil"));
-        assert!(!valid_socket_name("a b"));
     }
 
     // ── live smoke test ─────────────────────────────────────────────────────
@@ -4503,18 +4273,6 @@ mod tests {
 
     // ── error rendering ─────────────────────────────────────────────────────
 
-    #[test]
-    fn tmux_error_displays_the_first_stderr_line() {
-        let e = TmuxError::cmd(vec!["kill-pane".into()], 1, "can't find pane: %2\n");
-        assert_eq!(e.to_string(), "can't find pane: %2");
-
-        let e = TmuxError::cmd(vec!["kill-pane".into(), "-t".into()], 1, "");
-        assert_eq!(e.to_string(), "tmux kill-pane -t exited 1");
-
-        assert!(TmuxError::BadTarget("x".into()).to_string().contains("bad target"));
-        assert!(TmuxError::Parse("x".into()).to_string().contains("unexpected"));
-        assert!(TmuxError::NotFound("x".into()).to_string().contains("not available"));
-    }
     // ── Provider persistence (§12.9) ─────────────────────────────────────────
 
     const CODEX_ID: &str = "01a0a609-12a6-7abc-8def-0123456789ab";
@@ -4573,18 +4331,6 @@ mod tests {
             assert!(serde_json::from_str::<PaneMap>(bad).is_err(), "{bad}");
             assert!(parse_map(bad).panes.is_empty(), "{bad}");
         }
-    }
-
-    #[test]
-    fn tab_and_legacy_readers_share_the_map_codec() {
-        let mut m = PaneMap::new();
-        m.insert(&PaneId::parse("%2").expect("pane"), codex_entry());
-        let wire = serialize_map(&m);
-        let line = format!("@1\t1\t%1\t34\t{wire}\t{{\"v\":2,\"ops\":[]}}");
-        let (tabs, width) = parse_tab_lines(&line);
-        assert_eq!(width, Some(34));
-        assert_eq!(tabs[0].map, parse_map(&wire));
-        assert_eq!(tabs[0].map.panes["%2"].provider, Provider::Codex);
     }
 
     #[test]

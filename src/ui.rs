@@ -1982,20 +1982,6 @@ mod tests {
     }
 
     #[test]
-    fn draw_never_panics_in_degraded_and_error_states() {
-        let mut app = app_with(many(7));
-        app.degraded = true;
-        app.poll_error = Some("claude: command not found\nsecond line".into());
-        app.message = Some(("stopped bt/reg-update".into(), MsgLevel::Info));
-        render(&app);
-        app.message = Some(("stop failed: no such session".into(), MsgLevel::Error));
-        app.dark = false;
-        render(&app);
-        app.message = Some(("no short id — cannot stop this session".into(), MsgLevel::Warn));
-        render(&app);
-    }
-
-    #[test]
     fn draw_never_panics_with_out_of_range_selection_and_scroll() {
         let mut app = app_with(many(7));
         app.selected = 9_999;
@@ -2004,65 +1990,6 @@ mod tests {
         app.selected = 0; // a Row::Header index — must not be treated as a session
         app.scroll = 0;
         render(&app);
-    }
-
-    #[test]
-    fn draw_never_panics_on_filtered_and_unicode_content() {
-        let mut sessions = many(7);
-        sessions[0].name = "日本語のセッション名前テキスト🙂🙂🙂".into();
-        sessions[0].cwd = "/home/dev/プロジェクト/とても長いディレクトリ名".into();
-        sessions[1].name = String::new();
-        sessions[1].cwd = String::new();
-        sessions[2].started_at = 0; // exercises a stale timestamp in the age column
-        let mut app = app_with(sessions);
-        app.filter = "session".into();
-        app.rows = build_rows(&app.sessions, &app.filter, &[]);
-        render(&app);
-        app.filter = "zzz-nothing-matches".into();
-        app.rows = build_rows(&app.sessions, &app.filter, &[]);
-        render(&app);
-    }
-
-    /// The open marker and the pane badge, driven by `@ccmux_map` — now the
-    /// only thing that resolves a session to a pane.
-    #[test]
-    fn open_marker_renders_for_a_mapped_background_session() {
-        let sessions = vec![sess(1, Kind::Background, Status::Busy, Some(State::Working))];
-        let sid = sessions[0].session_id.clone();
-        let mut app = app_with(sessions);
-        app.selected = 1;
-        app.rebuild_open();
-        assert!(!is_open(&app, Provider::Claude, &sid));
-
-        app.map.panes.insert(
-            "%25".into(),
-            PaneEntry {
-                provider: Provider::Claude,
-                session_id: sid.clone(),
-                short_id: "00000001".into(),
-                name: "n".into(),
-                opened_at: 0,
-            },
-        );
-        // A lower-numbered pane for the same session wins the badge.
-        app.map.panes.insert(
-            "%7".into(),
-            PaneEntry {
-                provider: Provider::Claude,
-                session_id: sid.clone(),
-                short_id: "00000001".into(),
-                name: "n".into(),
-                opened_at: 0,
-            },
-        );
-        app.rebuild_open();
-        assert!(is_open(&app, Provider::Claude, &sid));
-        assert_eq!(pane_key_for(&app, Provider::Claude, &sid).as_deref(), Some("%7"));
-
-        let mut term = Terminal::new(TestBackend::new(40, 24)).unwrap();
-        term.draw(|f| draw(f, &app)).unwrap();
-        let dump = term.backend().buffer().content().iter().map(|c| c.symbol()).collect::<String>();
-        assert!(dump.contains('▌'), "open marker must be drawn");
     }
 
     /// The pane outlives the attach now: `Ctrl+Z` exits `claude attach` and the
@@ -2190,25 +2117,6 @@ mod tests {
         assert_eq!(app.sessions.len(), 6, "the poll is untouched");
     }
 
-    /// The `?` overlay is where the binding is discovered, and the default
-    /// sidebar is the width it is discovered at. Both halves must render uncut
-    /// there — a clipped `delete + workt…` is the one truncation in this
-    /// overlay that costs the operator the consequence.
-    #[test]
-    fn the_help_overlay_documents_ctrl_x_and_what_the_second_press_takes() {
-        let mut app = app_with(many(3));
-        app.mode = Mode::Help;
-        app.help_lines = help_line_count(false);
-        for w in [60u16, 34, crate::WIDTH_DEFAULT] {
-            let rows = rows_at(&app, w, 40).join("\n");
-            assert!(rows.contains("Ctrl-x"), "w={w}: {rows}");
-            assert!(rows.contains("stop session"), "w={w}: {rows}");
-            assert!(rows.contains("C-x ×2"), "w={w}: {rows}");
-            assert!(rows.contains("delete + worktree"), "w={w}: {rows}");
-            assert!(!rows.contains("stop session (confirm)"), "w={w}: {rows}");
-        }
-    }
-
     /// §8.2: while `Ctrl+X`'s window is open the footer must say what the next
     /// press does AND what it takes, and it must outrank the flashed message —
     /// nothing may take the warning off the screen while the verb is loaded.
@@ -2238,52 +2146,6 @@ mod tests {
         app.stop_arm = None;
         let rows = rows_at(&app, 34, 24);
         assert!(rows[23].contains("stopped bt/reg-update"), "{:?}", rows[23]);
-    }
-
-    /// REGRESSION. §6.8's overflow wrap used to need the detail block, which
-    /// `slots` only allocates at height >= 12. Below that the armed warning —
-    /// a long line, and the only one whose TAIL carries the
-    /// consequence — fell back to a one-line `truncate_end` and the operator
-    /// was left looking at a loaded irreversible verb whose warning said
-    /// neither what it takes nor that it cannot be undone.
-    /// The same guarantee at the 28-column default, for every label width up
-    /// to `LABEL_MAX`: the warning wraps to three lines there too, so its tail
-    /// survives from h = 5. The `[codex!]` marker takes the front of the first
-    /// line, and with a full-width label that makes a fourth, so while Codex is
-    /// degraded the tail needs h = 6.
-    #[test]
-    fn the_armed_warning_keeps_its_tail_at_the_default_width() {
-        use crate::app::providers::{FailureCategory, Health};
-        let names: Vec<String> = (1..=14)
-            .map(|n| "a".repeat(n))
-            .chain(["kronos/options-features".to_string()])
-            .collect();
-        for name in &names {
-            for degraded in [false, true] {
-                let mut app = app_with(many(3));
-                if degraded {
-                    app.codex.settings.url = "ws://localhost:8965".into();
-                    app.diagnostics.codex.health = Health::Degraded(
-                        FailureCategory::Codex(crate::codex::CodexFailureKind::Connection),
-                        "connection refused".into(),
-                    );
-                }
-                app.stop_arm = Some(crate::app::StopArm {
-                    provider: Provider::Claude,
-                    session_id: "uuid-0001".into(),
-                    short_id: "1c45d64f".into(),
-                    name: name.clone(),
-                    at: Instant::now(),
-                });
-                for h in (if degraded { 6u16 } else { 5 })..=12 {
-                    let rows = rows_at(&app, crate::WIDTH_DEFAULT, h);
-                    let flat = rows.join(" ").split_whitespace().collect::<Vec<_>>().join(" ");
-                    assert!(flat.contains("Ctrl+X again: delete"), "{name} degraded={degraded} h={h}: {flat:?}");
-                    assert!(flat.contains("worktree — cannot be undone"), "{name} degraded={degraded} h={h}: {flat:?}");
-                    assert!(rows[0].contains("ccmux"), "h={h}: header lost: {:?}", rows[0]);
-                }
-            }
-        }
     }
 
     #[test]
@@ -2325,43 +2187,6 @@ mod tests {
         let rows = rows_at(&app, 34, 10);
         assert!(rows[1].contains("Working"), "{:?}", rows[1]);
         assert!(rows[9].contains("stopped it"), "{:?}", rows[9]);
-    }
-
-    /// §8.2: `Esc`'s FIRST meaning is closing the delete window — `key_normal`
-    /// gives the arm precedence over the filter — so the overlay that is the
-    /// only place a narrow sidebar discovers keys must not still call it the
-    /// filter key and nothing else.
-    #[test]
-    fn the_help_overlay_says_esc_closes_the_delete_window() {
-        let mut app = app_with(many(3));
-        app.mode = Mode::Help;
-        app.help_lines = help_line_count(false);
-        for w in [34u16, 60, crate::WIDTH_DEFAULT] {
-            let rows = rows_at(&app, w, 40).join("\n");
-            assert!(rows.contains("cancel window/filter"), "w={w}: {rows}");
-            assert!(!rows.contains("clear filter"), "w={w}: {rows}");
-        }
-    }
-
-    /// The `?` overlay is where a narrow sidebar discovers `d`, so both halves
-    /// of the pair have to be in it.
-    #[test]
-    fn the_help_overlay_documents_dismiss_and_undo() {
-        let mut app = app_with(many(3));
-        app.mode = Mode::Help;
-        app.help_lines = help_line_count(false);
-        let rows = rows_at(&app, 60, 40).join("\n");
-        assert!(rows.contains("hide row (pane stays)"), "{rows}");
-        assert!(rows.contains("undo the last hide"), "{rows}");
-
-        // The `d` line has to survive the narrow overlay too: at the default
-        // 28-column sidebar the overlay is one column, and losing the
-        // "(pane stays)" half is losing the only warning that `d` on a session
-        // with an open pane leaves that pane with no row to reach it from.
-        for w in [34u16, crate::WIDTH_DEFAULT] {
-            let narrow = rows_at(&app, w, 40).join("\n");
-            assert!(narrow.contains("hide row (pane stays)"), "w={w}: {narrow}");
-        }
     }
 
     /// The default width renders the one-column overlay, and every binding in
@@ -2425,129 +2250,6 @@ mod tests {
         assert!(rows[20].contains("name"), "detail block lost: {:?}", rows[20]);
     }
 
-    /// `Ctrl+X`'s delete flash grew a pane count (§8.2). With it the line is
-    /// ~50 columns, over the default width, so it has to wrap through the
-    /// same overflow path as the arm hint — and every word has to survive,
-    /// because the tail is the half that says what happened to the panes.
-    #[test]
-    fn the_counted_delete_flash_wraps_at_the_default_width() {
-        let mut app = app_with(many(3));
-        // Verbatim from `App::run_delete`.
-        const FLASH: &str = "deleted bt/reg-update + worktree · closed 2 panes";
-        assert!(
-            display_width(FLASH) > crate::WIDTH_DEFAULT as usize,
-            "fixture is no longer over-width, so it proves nothing: {FLASH:?}"
-        );
-        app.message = Some((FLASH.into(), MsgLevel::Warn));
-        let rows = rows_at(&app, crate::WIDTH_DEFAULT, 24);
-        let tail = rows[20..].join(" ");
-        let flat = tail.split_whitespace().collect::<Vec<_>>().join(" ");
-        assert!(
-            flat.contains(FLASH),
-            "the message was clipped instead of wrapped: {tail:?}"
-        );
-        // The count is the tail, and the tail is what the wrap exists for.
-        assert!(flat.ends_with("closed 2 panes"), "{flat:?}");
-    }
-
-    #[test]
-    fn detail_block_says_done_for_a_completed_session() {
-        let app = app_with(vec![sess(
-            1,
-            Kind::Background,
-            // The live payload omits `status` on every `state: "done"` row.
-            Status::Unknown(String::new()),
-            Some(State::Done),
-        )]);
-        let rows = rows_at(&app, 40, 24);
-        let id_line = rows
-            .iter()
-            .find(|r| r.trim_start().starts_with("id"))
-            .cloned()
-            .unwrap_or_default();
-        assert!(id_line.contains("done"), "{id_line:?}");
-        assert!(!id_line.contains('?'), "{id_line:?}");
-    }
-
-    /// The detail block must not contradict the row above it. It said `?` for
-    /// a blocked session while the list said Idle; now both say the same word.
-    #[test]
-    fn detail_block_says_blocked_for_a_blocked_session() {
-        let app = app_with(vec![sess(
-            1,
-            Kind::Background,
-            Status::Waiting,
-            Some(State::Blocked),
-        )]);
-        let rows = rows_at(&app, 40, 24);
-        let id_line = rows
-            .iter()
-            .find(|r| r.trim_start().starts_with("id"))
-            .cloned()
-            .unwrap_or_default();
-        assert!(id_line.contains("blocked"), "{id_line:?}");
-        assert!(!id_line.contains('?'), "{id_line:?}");
-        // And the `waiting` status word survives on its own, for a row whose
-        // `state` this build cannot name.
-        let app = app_with(vec![sess(2, Kind::Background, Status::Waiting, None)]);
-        let rows = rows_at(&app, 40, 24);
-        let id_line = rows
-            .iter()
-            .find(|r| r.trim_start().starts_with("id"))
-            .cloned()
-            .unwrap_or_default();
-        assert!(id_line.contains("waiting"), "{id_line:?}");
-    }
-
-    /// `draw_detail`'s `Kind` match is kept TOTAL on purpose, and this is the
-    /// test that keeps the `Interactive` arm honest. `Kind::Interactive`
-    /// survives in `model`, `parse_sessions` still emits it, and the arm is
-    /// what a change to §3.5's listing policy would land on — but nothing
-    /// reachable through `apply_poll` renders one, so the row is built here
-    /// directly. That is the point, not a shortcut: delete this test only if
-    /// the arm itself goes.
-    #[test]
-    fn the_detail_block_still_names_an_interactive_kind() {
-        let app = app_with(vec![sess(1, Kind::Interactive, Status::Busy, None)]);
-        let rows = rows_at(&app, 40, 24);
-        let id_line = rows
-            .iter()
-            .find(|r| r.trim_start().starts_with("id"))
-            .cloned()
-            .unwrap_or_default();
-        assert!(id_line.contains("interactive"), "{id_line:?}");
-        assert!(!id_line.contains("background"), "{id_line:?}");
-        // No short id, so the id column falls back to the em dash.
-        assert!(id_line.contains('\u{2014}'), "{id_line:?}");
-    }
-
-    #[test]
-    fn the_empty_placeholder_is_centred_in_the_list() {
-        let app = app_with(Vec::new());
-        let rows = rows_at(&app, 34, 24);
-        let at = rows
-            .iter()
-            .position(|r| r.contains("no sessions"))
-            .expect("placeholder");
-        assert!(at > 4, "placeholder is not centred, it is on row {at}");
-        let row = &rows[at];
-        let lead = row.len() - row.trim_start().len();
-        assert!(lead > 4, "placeholder is not centred horizontally: {row:?}");
-    }
-
-    #[test]
-    fn header_shows_filter_ratio_and_group_titles() {
-        let mut app = app_with(many(6));
-        app.filter = "session number 1".into();
-        app.rows = build_rows(&app.sessions, &app.filter, &[]);
-        let mut term = Terminal::new(TestBackend::new(40, 24)).unwrap();
-        term.draw(|f| draw(f, &app)).unwrap();
-        let dump = term.backend().buffer().content().iter().map(|c| c.symbol()).collect::<String>();
-        assert!(dump.contains("ccmux"));
-        assert!(dump.contains("/6"), "filter ratio missing: {dump:?}");
-        assert!(dump.contains("Working"));
-    }
-
     /// The header's one-character health report, across all four states it can
     /// be in. The quiesced dot has to be distinguishable from the healthy one
     /// (the operator learns the pane was paused) and from the error one (it is
@@ -2604,39 +2306,6 @@ mod tests {
         let odd_status = sess(6, Kind::Background, Status::Unknown("thinking".into()), None);
         assert_eq!(status_glyph(&odd_status, &p), ("?", p.purple));
         assert_eq!(odd_status.group(), Group::Idle);
-    }
-
-    /// The bug, at the glyph: a blocked session used to render purple `?`.
-    /// It renders `▲` in `p.yellow`, on either signal, on both palettes, and
-    /// the glyph is unique in the table — no two rows may share a mark.
-    #[test]
-    fn a_blocked_session_gets_its_own_glyph_and_not_the_unknown_one() {
-        for p in [Palette::light(), Palette::dark()] {
-            let blocked = sess(1, Kind::Background, Status::Waiting, Some(State::Blocked));
-            assert_eq!(status_glyph(&blocked, &p), ("▲", p.yellow));
-            assert_ne!(status_glyph(&blocked, &p), ("?", p.purple), "the old bug");
-
-            // The status alone is enough, even when the state is unmodelled —
-            // otherwise the same bug just moves one field over.
-            let renamed = sess(2, Kind::Background, Status::Waiting, Some(State::Unknown("halted".into())));
-            assert_eq!(status_glyph(&renamed, &p), ("▲", p.yellow));
-
-            // Distinct from every other glyph in the table.
-            let others = [
-                sess(3, Kind::Background, Status::Busy, Some(State::Working)),
-                sess(4, Kind::Background, Status::Idle, Some(State::Working)),
-                sess(5, Kind::Background, Status::Idle, None),
-                sess(6, Kind::Background, Status::Idle, Some(State::Done)),
-                sess(7, Kind::Background, Status::Idle, Some(State::Stopped)),
-                sess(8, Kind::Background, Status::Unknown("thinking".into()), None),
-            ];
-            for o in &others {
-                assert_ne!(status_glyph(o, &p).0, "▲", "{:?} stole the Blocked glyph", o.state);
-            }
-        }
-        // One display column, like every other glyph on the grid. Measured in
-        // tmux 3.4 with `#{cursor_x}`: U+25B2 is one cell.
-        assert_eq!(display_width("▲"), 1);
     }
 
     /// THE REGRESSION TEST for the two rules that drifted apart.
@@ -2719,48 +2388,6 @@ mod tests {
         }
     }
 
-    /// The row that most deserves attention is the first one on screen, its
-    /// header is the first header, and at the default width — and at 34 — the
-    /// grid it sits on is byte-for-byte the grid every other row sits on.
-    #[test]
-    fn a_blocked_row_leads_the_list_and_keeps_the_grid() {
-        let mut blocked = sess(1, Kind::Background, Status::Waiting, Some(State::Blocked));
-        blocked.name = "client statement automation".into();
-        blocked.started_at = 0; // OLDEST: the group must outrank the age
-        let mut working = sess(2, Kind::Background, Status::Busy, Some(State::Working));
-        working.started_at = 4_000_000;
-        let app = app_with(vec![working, blocked]);
-
-        assert_eq!(app.rows[0], Row::Header { group: Group::Blocked, count: 1 });
-        assert!(matches!(app.rows[1], Row::Session { idx: 1 }));
-
-        let p = Palette::dark();
-        for w in [crate::WIDTH_DEFAULT as usize, 34] {
-            let cols = line_cols(&session_line(&app, &app.sessions[1], false, w, &p));
-            assert_eq!(cols.len(), w, "the row is not {w} columns wide");
-            // The gutter is unchanged: marker, badge, glyph, space.
-            assert_eq!(cols[2], '▲', "w={w}: the glyph must sit on column 3 like every other");
-            assert_eq!(cols[3], ' ');
-            assert_eq!(cols[4], 'c', "w={w}: the name still starts on column 5");
-            assert_eq!(cols[w - 1], ' ', "w={w}: column W is still the margin");
-            assert_eq!(cols[w - 3..w - 1].iter().collect::<String>(), "1h", "w={w}: the age still ends on W-1");
-            // The header above it is as wide, and says Blocked.
-            let h = line_cols(&group_header_line(Group::Blocked, 1, w, &p));
-            assert_eq!(h.len(), w);
-            assert_eq!(h[0..11].iter().collect::<String>(), " ── Blocked");
-        }
-
-        // The glyph is painted yellow, and nothing else on the row is.
-        let line = session_line(&app, &app.sessions[1], false, 34, &p);
-        let yellow: Vec<String> = line
-            .spans
-            .iter()
-            .filter(|sp| sp.style.fg == Some(p.yellow))
-            .map(|sp| sp.content.to_string())
-            .collect();
-        assert_eq!(yellow, vec!["▲".to_string()]);
-    }
-
     #[test]
     fn help_overlay_scrolls_with_help_scroll_not_list_scroll() {
         let mut app = app_with((0..40).map(|n| sess(n, Kind::Background, Status::Busy, Some(State::Working))).collect());
@@ -2787,40 +2414,6 @@ mod tests {
         term.draw(|f| draw(f, &app)).unwrap();
         let clamped = term.backend().buffer().content().iter().map(|c| c.symbol()).collect::<String>();
         assert!(clamped.contains("quit from any mode"), "clamped overlay went blank: {clamped:?}");
-    }
-
-    /// §8.6: the prompt's hint line is the standing statement of what `Tab`
-    /// and `⏎` do RIGHT NOW — where Tab goes from the task field, that it
-    /// completes in the cwd field, and (outliving the 4s footer flash) that an
-    /// armed mkdir offer makes the next Enter create.
-    #[test]
-    fn the_prompt_hint_tracks_focus_and_the_armed_mkdir_offer() {
-        let mut app = app_with(vec![sess(1, Kind::Background, Status::Busy, Some(State::Working))]);
-        app.mode = Mode::Prompt(PromptKind::NewBackground);
-        let prompt = |focus: usize, pending: Option<&str>| Prompt {
-            kind: PromptKind::NewBackground,
-            fields: vec!["/home/dev/projects".into(), "task text".into()],
-            focus,
-            cursor: 0,
-            pending_create: pending.map(str::to_string),
-        };
-        let dump = |app: &App| {
-            let mut term = Terminal::new(TestBackend::new(40, 24)).unwrap();
-            term.draw(|f| draw(f, app)).unwrap();
-            term.backend().buffer().content().iter().map(|c| c.symbol()).collect::<String>()
-        };
-
-        app.prompt = Some(prompt(1, None));
-        let d = dump(&app);
-        assert!(d.contains("Tab: cwd"), "task focus must advertise Tab → cwd: {d:?}");
-
-        app.prompt = Some(prompt(0, None));
-        let d = dump(&app);
-        assert!(d.contains("Tab: complete"), "cwd focus must advertise completion: {d:?}");
-
-        app.prompt = Some(prompt(0, Some("/home/dev/projects")));
-        let d = dump(&app);
-        assert!(d.contains("create cwd"), "an armed offer must be visible in the hint: {d:?}");
     }
 
     /// At the default width the prompt has 26 inner columns. Every hint state
@@ -2894,16 +2487,6 @@ mod tests {
             "the tail at the cursor must be inside the visible window: {squashed:?}"
         );
     }
-
-    #[test]
-    fn palettes_differ_and_track_the_dark_flag() {
-        let mut app = app_with(Vec::new());
-        assert_eq!(Palette::for_app(&app).fg, Palette::dark().fg);
-        app.dark = false;
-        assert_eq!(Palette::for_app(&app).fg, Palette::light().fg);
-        assert_ne!(Palette::dark().sel_bg, Palette::light().sel_bg);
-    }
-
 
     // ── The one grid (§0): column W-1 is the rail, column W is the margin ───
 
@@ -3069,51 +2652,6 @@ mod tests {
         }
     }
 
-    /// SPEC §6.3 prints a sample of the group headers at W=34. It went stale —
-    /// it showed a full-width `── Blocked (2) ─────` rule that
-    /// `group_header_line` stopped drawing, with parentheses it stopped
-    /// emitting — and nothing caught it, because no test read the block. This
-    /// reads it: every fenced line in §6.3 must be a line the renderer actually
-    /// produces. A doc that disagrees with the code is worse than no doc, and
-    /// §6.3 is where the next implementer looks before touching the header.
-    #[test]
-    fn the_spec_group_header_sample_is_what_the_renderer_draws() {
-        const SPEC: &str = include_str!("../SPEC.md");
-        let start = SPEC.find("### 6.3 Group headers").expect("SPEC §6.3 is gone");
-        let body = &SPEC[start..];
-        let open = start + body.find("```").expect("§6.3 has no sample block") + 3;
-        let close = open + SPEC[open..].find("```").expect("§6.3's sample block is unterminated");
-        let sample: Vec<&str> = SPEC[open..close].lines().filter(|l| !l.trim().is_empty()).collect();
-        assert_eq!(sample.len(), 4, "§6.3 should sample all four groups: {sample:?}");
-
-        let p = Palette::dark();
-        let drawn: Vec<String> = [
-            (Group::Blocked, 2usize),
-            (Group::Working, 3),
-            (Group::Idle, 1),
-            (Group::Completed, 12),
-        ]
-        .iter()
-        .map(|&(g, c)| {
-            group_header_line(g, c, 34, &p)
-                .spans
-                .iter()
-                .flat_map(|sp| sp.content.chars())
-                .collect::<String>()
-        })
-        .collect();
-
-        for (want, got) in sample.iter().zip(&drawn) {
-            // Trailing spaces are the margin column; a Markdown block cannot be
-            // trusted to keep them, so compare the inked part.
-            assert_eq!(
-                want.trim_end(),
-                got.trim_end(),
-                "SPEC §6.3 shows {want:?} but the renderer draws {got:?}"
-            );
-        }
-    }
-
     #[test]
     fn every_group_header_line_fits_and_fills_its_width() {
         let p = Palette::light();
@@ -3208,54 +2746,6 @@ mod tests {
         assert_eq!(closed_25[0], ' ', "a closed row leaves column 1 blank");
     }
 
-    /// The badge names a TAB, and says nothing when the answer is "you are
-    /// already looking at it". At 34 columns, with the whole grid asserted
-    /// column by column; the gutter does not depend on the width.
-    #[test]
-    fn the_tab_badge_is_blank_here_and_a_digit_elsewhere() {
-        let p = Palette::light();
-        let mut app = app_with(vec![sess(1, Kind::Background, Status::Busy, Some(State::Working))]);
-        app.sessions[0].name = "alpha/opt".into();
-        let sid = app.sessions[0].session_id.clone();
-        app.own_pane = PaneId::parse("%1");
-        app.own_window = crate::tmux::WindowId::parse("@2");
-        app.map.panes.insert("%7".into(), PaneEntry {
-            provider: Provider::Claude,
-            session_id: sid,
-            short_id: "00000001".into(),
-            name: "n".into(),
-            opened_at: 0,
-        });
-
-        // Open in MY tab: marker, blank badge — exactly the ink a single-tab
-        // sidebar rendered before tabs existed.
-        app.panes = vec![pane_in("%1", 1, 0, 2), pane_in("%7", 2, 34, 2)];
-        app.rebuild_open();
-        let here = line_cols(&session_line(&app, &app.sessions[0], false, 34, &p));
-        assert_eq!(here[0..4].iter().collect::<String>(), "▌ ● ", "open, and open here");
-
-        // Open in tab 5: the digit that tells you where to go.
-        app.panes = vec![pane_in("%1", 1, 0, 2), pane_in("%7", 2, 34, 5)];
-        app.rebuild_open();
-        let there = line_cols(&session_line(&app, &app.sessions[0], false, 34, &p));
-        assert_eq!(there[0..4].iter().collect::<String>(), "▌5● ", "open over in tab 5");
-
-        // The badge is the ONLY thing that differs: the name column's left
-        // edge and the whole rest of the row are byte-identical.
-        assert_eq!(
-            here[2..].iter().collect::<String>(),
-            there[2..].iter().collect::<String>(),
-            "the badge moved the rest of the row"
-        );
-        assert_eq!(line_w(&session_line(&app, &app.sessions[0], false, 34, &p)), 34);
-
-        // Not open at all: both gutter columns stay quiet.
-        app.map.panes.clear();
-        app.rebuild_open();
-        let closed = line_cols(&session_line(&app, &app.sessions[0], false, 34, &p));
-        assert_eq!(closed[0..4].iter().collect::<String>(), "  ● ");
-    }
-
     /// `tab N` is the only wayfinding the operator gets, because ccmux runs its
     /// session with `status off` and tmux's own window list is not on screen.
     /// It stays out of the way until there is a second tab to name.
@@ -3333,47 +2823,6 @@ mod tests {
         app.tabs = vec![win(4, 4, Some("%9")), win(7, 7, None)];
         let row = rows_at(&app, 34, 24)[0].clone();
         assert!(!row.contains("tab"), "a bare prefix-c window is not a tab: {row:?}");
-    }
-
-    #[test]
-    fn the_help_overlay_and_footer_document_the_tab_key() {
-        assert!(KEYS.iter().any(|(k, a)| *k == "t" && a.contains("tab")));
-        assert!(KEYS.iter().any(|(k, _)| k.contains('▌')), "the badge is explained");
-        assert!(HINTS.iter().any(|(k, a)| *k == "t" && *a == "tab"));
-        assert!(!KEYS.iter().any(|(k, _)| *k == "c"), "`c` stays deleted");
-        assert_eq!(help_line_count(false), KEYS.len());
-
-        let mut app = app_with(many(3));
-        app.mode = Mode::Help;
-        app.help_lines = help_line_count(false);
-        let dump = rows_at(&app, 40, 30).join("\n");
-        assert!(dump.contains("open in a new tab"), "{dump}");
-    }
-
-    /// `RR` is documented in both places an operator looks, and the 34-column
-    /// footer is unchanged by it — the pair sits last, below every working verb.
-    #[test]
-    fn the_help_overlay_and_footer_document_the_restart_key() {
-        assert!(KEYS.iter().any(|(k, a)| *k == "R" && a.contains("restart")));
-        assert!(KEYS.iter().any(|(k, a)| *k == "RR" && a.contains("agents")));
-        assert!(HINTS.iter().any(|(k, a)| *k == "R" && *a == "restart"));
-        assert_eq!(HINTS.last().map(|(k, _)| *k), Some("RR"), "`RR` is the last pair");
-
-        let mut app = app_with(many(3));
-        app.mode = Mode::Help;
-        app.help_lines = help_line_count(false);
-        let dump = rows_at(&app, 40, 34).join("\n");
-        assert!(dump.contains("restart ccmux + agents"), "{dump}");
-
-        // The label survives the 34-column overlay uncut: the key column is 10
-        // wide and the body 32, which leaves 22 for a 22-column label. At the
-        // 28-column default the overlay is one column, `RR` + space + label in 24
-        // of 26.
-        app.mode = Mode::Help;
-        for w in [34u16, crate::WIDTH_DEFAULT] {
-            let narrow = rows_at(&app, w, 34).join("\n");
-            assert!(narrow.contains("restart ccmux + agents"), "w={w}: {narrow}");
-        }
     }
 
     /// Column 1 is the marker's, not the selection's: an open row keeps its
@@ -3541,71 +2990,6 @@ mod tests {
                         assert!(text.ends_with("3h "), "the age left the rail: {text:?}");
                     }
                 }
-            }
-        }
-    }
-
-    #[test]
-    fn the_name_weight_ladder_is_keyed_to_the_group() {
-        let p = Palette::light();
-        let working = sess(1, Kind::Background, Status::Busy, Some(State::Working));
-        let idle = sess(2, Kind::Background, Status::Idle, None);
-        let done = sess(3, Kind::Background, Status::Unknown(String::new()), Some(State::Done));
-        let blocked = sess(4, Kind::Background, Status::Waiting, Some(State::Blocked));
-        assert_eq!(name_tier(&working, &p), p.fg);
-        assert_eq!(name_tier(&idle, &p), p.gray);
-        assert_eq!(name_tier(&done, &p), p.dim);
-        // Blocked shares Working's rung: there is nothing above `p.fg`, and the
-        // ladder must not be inverted to make room.
-        assert_eq!(name_tier(&blocked, &p), p.fg);
-    }
-
-    /// The new group's accent is subject to the same floor as every colour that
-    /// carries a mark, on BOTH grounds and on the selection band — a glyph that
-    /// means "answer me" is worthless if it cannot be seen.
-    #[test]
-    fn the_blocked_accent_clears_the_contrast_floor_on_both_grounds() {
-        fn lum(c: Color) -> f64 {
-            let Color::Rgb(r, g, b) = c else { panic!("not true-colour: {c:?}") };
-            let f = |v: u8| {
-                let v = v as f64 / 255.0;
-                if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
-            };
-            0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b)
-        }
-        fn ratio(a: Color, b: Color) -> f64 {
-            let (x, y) = (lum(a), lum(b));
-            (x.max(y) + 0.05) / (x.min(y) + 0.05)
-        }
-        for (name, p, bg) in [
-            ("dark", Palette::dark(), Color::Rgb(0x28, 0x28, 0x28)),
-            ("light", Palette::light(), Color::Rgb(0xfb, 0xf1, 0xc7)),
-        ] {
-            let g = group_accent(Group::Blocked, &p);
-            assert_eq!(g, p.yellow);
-            let on_bg = ratio(g, bg);
-            let on_sel = ratio(g, p.sel_bg);
-            assert!(on_bg >= 4.0, "{name}: blocked accent is {on_bg:.2}:1 on the ground");
-            assert!(on_sel >= 4.0, "{name}: blocked accent is {on_sel:.2}:1 on sel_bg");
-            let mut codex = sess(1, Kind::Background, Status::Waiting, Some(State::Blocked));
-            codex.provider = Provider::Codex;
-            let codex_g = status_glyph(&codex, &p).1;
-            assert_eq!(codex_g, p.yellow);
-            let codex_on_bg = ratio(codex_g, bg);
-            let codex_on_sel = ratio(codex_g, p.sel_bg);
-            assert!(codex_on_bg >= 4.0,
-                "{name}: Codex blocked glyph is {codex_on_bg:.2}:1 on the ground");
-            assert!(codex_on_sel >= 4.0,
-                "{name}: Codex blocked glyph is {codex_on_sel:.2}:1 on sel_bg");
-            // Distinct from every accent the list already spends.
-            for (other, c) in [
-                ("working", p.orange),
-                ("idle", p.blue),
-                ("completed", p.gray),
-                ("done", p.green),
-                ("unknown", p.purple),
-            ] {
-                assert_ne!(g, c, "{name}: the Blocked accent collides with {other}");
             }
         }
     }

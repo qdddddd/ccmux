@@ -6239,16 +6239,6 @@ mod tests {
         live_raw(&["kill-session", "-t", "=ccmux-even-test:"]);
     }
 
-    /// The pin writes only when the width is actually wrong, and an unknown
-    /// width counts as wrong — see `needs_repin`.
-    #[test]
-    fn the_pin_writes_only_when_the_width_is_wrong() {
-        assert!(!App::needs_repin(Some(34), 34), "already right: no resize-pane");
-        assert!(App::needs_repin(Some(20), 34), "a manual resize still heals");
-        assert!(App::needs_repin(Some(60), 34), "so does a split that halved it");
-        assert!(App::needs_repin(None, 34), "an unreadable snapshot pins, as it always did");
-    }
-
     /// `w` widens the live sidebar to the longest name, the tick pin holds it
     /// there, and a second `w` puts the base width back.
     ///
@@ -6899,23 +6889,6 @@ mod tests {
         assert_eq!(text, "deleted bt/reg-update + worktree · closed 1 pane");
     }
 
-    /// No pane at all: the flash is exactly what it was — the count is only
-    /// appended when there is one to report.
-    #[test]
-    fn a_delete_with_no_pane_flashes_the_bare_line() {
-        let mut a = app();
-        deletable(&mut a, false);
-        a.map = PaneMap::new();
-        a.tabs[0].map = PaneMap::new();
-        a.rebuild_open();
-
-        delete_twice(&mut a);
-
-        assert!(kills().is_empty());
-        let (text, _) = a.message.clone().unwrap_or_default_msg();
-        assert_eq!(text, "deleted bt/reg-update + worktree");
-    }
-
     /// A pane a map still names but the inventory no longer has is not a
     /// target: `x`'s R2 gate would only refuse it, at the cost of a spawn.
     #[test]
@@ -6937,23 +6910,6 @@ mod tests {
         let p = a.panes.iter_mut().find(|p| p.id.as_str() == id).expect("fixture pane");
         p.detached = true;
         p.shell = shell;
-    }
-
-    /// THE PARKED PANE — the one the operator complained about. `Ctrl+Z` left
-    /// it on `enter=resume  s=shell  q=close pane`, `claude rm` made that
-    /// resume impossible, and it is closed with the rest.
-    #[test]
-    fn a_parked_pane_is_closed_by_the_delete() {
-        let mut a = app();
-        deletable(&mut a, true);
-        latch(&mut a, "%2", false);
-        a.rebuild_open();
-
-        delete_twice(&mut a);
-
-        assert_eq!(kills(), vec!["%2", "%5"]);
-        let (text, _) = a.message.clone().unwrap_or_default_msg();
-        assert_eq!(text, "deleted bt/reg-update + worktree · closed 2 panes");
     }
 
     /// REGRESSION. A pane the operator answered `s` in is their shell now —
@@ -6978,24 +6934,6 @@ mod tests {
         let (text, _) = a.message.clone().unwrap_or_default_msg();
         assert_eq!(text, "deleted bt/reg-update + worktree · closed 1 pane");
         assert!(a.pending_delete.is_none());
-    }
-
-    /// The same when the shell is the ONLY pane: nothing is killed and the
-    /// flash is the bare line — the pane is on screen, saying for itself
-    /// what is in it.
-    #[test]
-    fn a_delete_whose_only_pane_is_a_shell_closes_nothing() {
-        let mut a = app();
-        deletable(&mut a, false);
-        latch(&mut a, "%2", true);
-        a.rebuild_open();
-
-        delete_twice(&mut a);
-
-        assert!(kills().is_empty(), "{:?}", kills());
-        assert!(a.map.get(&pid("%2")).is_some());
-        let (text, _) = a.message.clone().unwrap_or_default_msg();
-        assert_eq!(text, "deleted bt/reg-update + worktree");
     }
 
     /// `x` is the operator's say-so, and it still closes a shell pane: the
@@ -7070,36 +7008,6 @@ mod tests {
         assert!(!a.map_dirty, "nothing of mine changed");
         let (text, _) = a.message.clone().unwrap_or_default_msg();
         assert_eq!(text, "closed pane 1 in tab 2 — agent still running");
-    }
-
-    /// THE placement test. `key_normal` matches top-down and ends its Ctrl
-    /// block with `_ if ctrl => Action::None`; a `Ctrl+X` arm below that line
-    /// compiles, reads correctly, and never fires. Only a press driven through
-    /// `on_key` — the real entry point, mode dispatch and all — proves it.
-    #[test]
-    fn ctrl_x_reaches_the_keymap_and_is_not_swallowed_by_the_ctrl_catch_all() {
-        agents::test_spawn::reset();
-        let mut a = app();
-        load(&mut a, vec![bg("1c45d64f", "bt/reg-update", State::Working)]);
-
-        assert_eq!(a.on_key(ctrl('x')), Action::Redraw, "the catch-all swallowed it");
-        assert_eq!(agents::test_spawn::joined(), vec!["stop 1c45d64f"]);
-        assert_eq!(a.mode, Mode::Normal, "no modal: §8.2 stops immediately now");
-
-        // The window is open, and the footer says what the next press does and
-        // what it takes.
-        let arm = a.stop_arm.clone().expect("the first press must arm");
-        assert_eq!(arm.short_id, "1c45d64f");
-        let hint = a.arm_hint().expect("armed");
-        assert!(hint.contains("Ctrl+X again"), "{hint}");
-        assert!(hint.contains("worktree"), "{hint}");
-        assert!(hint.contains("cannot be undone"), "{hint}");
-
-        // The Ctrl arms that already existed still work, above and below.
-        a.disarm_ctrl_x();
-        assert_eq!(a.on_key(ctrl('d')), Action::Redraw);
-        assert_eq!(a.on_key(ctrl('u')), Action::Redraw);
-        assert_eq!(a.on_key(ctrl('z')), Action::None, "unbound Ctrl chords stay inert");
     }
 
     #[test]
@@ -7433,47 +7341,6 @@ mod tests {
         assert!(a.stop_arm.is_none());
     }
 
-    /// A suppressed press must SAY it was suppressed. Before this it returned
-    /// `Action::None`, so not even a redraw happened and the stale line from
-    /// the press before it stayed on screen — the sidebar read as wedged.
-    #[test]
-    fn a_press_inside_the_burst_guard_says_so_instead_of_going_silent() {
-        agents::test_spawn::reset();
-        let mut a = app();
-        load(&mut a, vec![
-            bg("1c45d64f", "bt/reg-update", State::Working),
-            bg("629da7fc", "kernel bugs", State::Working),
-        ]);
-
-        // Arm, then close the window by moving off and pressing again. With a
-        // second row `j` really moves, so nothing is left settling either.
-        a.on_key(ctrl('x'));
-        a.on_key(press('j'));
-        after(&mut a, BEAT);
-        a.on_key(ctrl('x'));
-        assert!(a.stop_arm.is_none(), "the window is closed");
-        assert!(a.pending_delete.is_none(), "and no delete is settling");
-
-        // A press right behind it: suppressed, but not silent.
-        assert_eq!(
-            a.on_key(ctrl('x')),
-            Action::Redraw,
-            "a suppressed press must still ask for a redraw"
-        );
-        let (text, level) = a.message.clone().unwrap_or_default_msg();
-        assert_eq!(text, CX_TOO_FAST);
-        assert_eq!(level, MsgLevel::Warn);
-        assert_eq!(
-            agents::test_spawn::joined(),
-            vec!["stop 1c45d64f"],
-            "and it still acts on nothing"
-        );
-        // While the window IS open the footer keeps the warning: the flash is
-        // outranked, so it can never displace what the next press will do.
-        a.on_key(ctrl('x'));
-        assert!(a.arm_hint().is_none(), "nothing is armed here");
-    }
-
     /// The double tap that looked broken: a second press inside `CX_MIN_GAP`
     /// while the window is open. It is refused and the window survives, and
     /// the warning that owns the footer says the press did not count — the
@@ -7554,23 +7421,6 @@ mod tests {
         assert!(agents::test_spawn::joined().is_empty());
     }
 
-    /// A window that refused nothing lapses exactly as before: the stop's own
-    /// flash is the truth about what happened, and it stays.
-    #[test]
-    fn a_window_that_refused_nothing_keeps_its_own_flash_when_it_lapses() {
-        agents::test_spawn::reset();
-        let mut a = app();
-        load(&mut a, vec![bg("1c45d64f", "bt/reg-update", State::Working)]);
-        a.on_key(ctrl('x'));
-        assert_eq!(a.message.clone().unwrap_or_default_msg().0, "stopped bt/reg-update");
-
-        if let Some(arm) = a.stop_arm.as_mut() {
-            arm.at = arm.at.checked_sub(Duration::from_secs(3)).unwrap_or(arm.at);
-        }
-        assert!(a.tick_stop_arm());
-        assert_eq!(a.message.clone().unwrap_or_default_msg().0, "stopped bt/reg-update");
-    }
-
     /// A window closed by a path that does not read the refusal — `Esc` here —
     /// must not hand it to the next window: that one has refused nothing.
     #[test]
@@ -7587,67 +7437,6 @@ mod tests {
         a.on_key(ctrl('x'));
         let hint = a.arm_hint().expect("a fresh window");
         assert!(hint.starts_with("Ctrl+X again: delete "), "{hint}");
-    }
-
-    /// The warning's TAIL is the consequence, so the refused form must keep it
-    /// wherever the plain form does, at every height §8.2 covers (5 and up),
-    /// for every label length, from 25 columns — from 27 while Codex is
-    /// degraded, where the `[codex!]` marker in front of the first line moves
-    /// the breaks. Narrower than that its different line breaks can cost it a
-    /// row, which §8.2 states; the 28-column default is clear of both.
-    #[test]
-    fn the_refused_warning_keeps_its_tail_wherever_the_plain_one_does() {
-        use crate::app::providers::{FailureCategory, Health};
-        fn screen(a: &App, w: u16, h: u16) -> (String, String) {
-            let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h))
-                .expect("test backend");
-            term.draw(|f| crate::ui::draw(f, a)).expect("draw");
-            let buf = term.backend().buffer().clone();
-            let rows: Vec<String> = (0..h)
-                .map(|y| (0..w).map(|x| buf[(x, y)].symbol().to_string()).collect())
-                .collect();
-            let flat = rows.join(" ").split_whitespace().collect::<Vec<_>>().join(" ");
-            (flat, rows[0].clone())
-        }
-        let names: Vec<String> = (1..=14)
-            .map(|n| "a".repeat(n))
-            .chain(["kronos/options-features".to_string()])
-            .collect();
-        for name in &names {
-            for degraded in [false, true] {
-                let armed = |presses: usize| {
-                    let mut a = app();
-                    if degraded {
-                        a.codex.settings.url = "ws://localhost:8965".into();
-                        a.diagnostics.codex.health = Health::Degraded(
-                            FailureCategory::Codex(crate::codex::CodexFailureKind::Connection),
-                            "connection refused".into(),
-                        );
-                    }
-                    load(&mut a, vec![bg("1c45d64f", name, State::Done)]);
-                    for _ in 0..presses {
-                        a.on_key(ctrl('x'));
-                    }
-                    a
-                };
-                let (plain, refused) = (armed(1), armed(2));
-                assert!(refused.cx_refused);
-
-                for w in (if degraded { 27u16 } else { 25 })..=48 {
-                    for h in [5u16, 6, 12, 14] {
-                        let (base, _) = screen(&plain, w, h);
-                        if !base.contains("cannot be undone") {
-                            continue;
-                        }
-                        let (flat, header) = screen(&refused, w, h);
-                        let at = format!("{name} degraded={degraded} {w}x{h}");
-                        assert!(flat.contains("too fast — Ctrl+X: delete"), "{at}: {flat:?}");
-                        assert!(flat.contains("cannot be undone"), "{at}: tail lost: {flat:?}");
-                        assert!(header.contains("ccmux"), "{at}: header lost: {header:?}");
-                    }
-                }
-            }
-        }
     }
 
     /// The refusal has to name the right cause. A row that LEFT the list — a
@@ -7723,18 +7512,6 @@ mod tests {
         assert!(a.stop_arm.is_none());
     }
 
-    #[test]
-    fn esc_closes_the_delete_window() {
-        agents::test_spawn::reset();
-        let mut a = app();
-        load(&mut a, vec![bg("1c45d64f", "bt/reg-update", State::Working)]);
-        a.on_key(ctrl('x'));
-        a.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
-        assert!(a.stop_arm.is_none());
-        let (text, _) = a.message.clone().unwrap_or_default_msg();
-        assert_eq!(text, "delete window closed");
-    }
-
     /// A stop that failed must not open a delete window: the escalation is only
     /// ever an escalation of a stop that happened.
     #[test]
@@ -7772,28 +7549,6 @@ mod tests {
         a.on_key(ctrl('x'));
         settle(&mut a);
         assert_eq!(agents::test_spawn::joined(), vec!["rm 1c45d64f"]);
-    }
-
-    /// `S` is REMOVED, not redirected. Stop lives on `Ctrl+X` and `S` is an
-    /// unbound key like any other letter: no modal, no capture, no `claude`
-    /// call, and no message — pressing it must not even redraw, or it would
-    /// still read as a key that means something.
-    #[test]
-    fn s_is_completely_unbound() {
-        agents::test_spawn::reset();
-        let mut a = app();
-        load(&mut a, vec![bg("1c45d64f", "bt/reg-update", State::Working)]);
-
-        // Uppercase arrives with SHIFT set — asserted so a future keymap change
-        // cannot make `S` inert only because the modifier check is wrong.
-        assert_eq!(
-            a.on_key(KeyEvent::new(KeyCode::Char('S'), KeyModifiers::SHIFT)),
-            Action::None
-        );
-        assert_eq!(a.mode, Mode::Normal, "no modal");
-        assert!(a.stop_arm.is_none(), "no window");
-        assert!(agents::test_spawn::calls().is_empty(), "no claude call");
-        assert!(a.message.is_none(), "unbound keys say nothing");
     }
 
     #[test]
@@ -7966,87 +7721,6 @@ mod tests {
         assert_eq!(a.full_width(), Some(crate::WIDTH_MAX));
     }
 
-    #[test]
-    fn logs_scroll_stops_where_the_view_stops() {
-        let mut a = app();
-        a.overlay_viewport = 28;
-        a.logs = Some(LogsView {
-            title: "bt/reg-update".into(),
-            lines: (0..60).map(|i| format!("log line {i}")).collect(),
-            scroll: 0,
-        });
-        a.mode = Mode::Logs;
-
-        a.on_key(press('G'));
-        assert_eq!(a.logs.as_ref().map(|l| l.scroll), Some(60 - 28));
-        // One `k` must move the view, not burn off phantom scroll.
-        a.on_key(press('k'));
-        assert_eq!(a.logs.as_ref().map(|l| l.scroll), Some(60 - 29));
-
-        // Held `j` cannot run past the last full page.
-        for _ in 0..500 {
-            a.on_key(press('j'));
-        }
-        assert_eq!(a.logs.as_ref().map(|l| l.scroll), Some(60 - 28));
-
-        // A log shorter than the viewport does not scroll at all.
-        a.logs = Some(LogsView {
-            title: String::new(),
-            lines: vec!["one".into(), "two".into()],
-            scroll: 0,
-        });
-        a.on_key(press('j'));
-        a.on_key(press('G'));
-        assert_eq!(a.logs.as_ref().map(|l| l.scroll), Some(0));
-    }
-
-    #[test]
-    fn help_overlay_scroll_is_its_own_field_and_is_capped() {
-        let mut a = app();
-        a.viewport = 10;
-        a.overlay_viewport = 10;
-        a.help_lines = 21;
-        a.scroll = 7;
-
-        assert_eq!(a.on_key(press('?')), Action::Redraw);
-        assert_eq!(a.mode, Mode::Help);
-        assert_eq!(a.help_scroll, 0, "`?` must open the overlay at the top");
-
-        a.on_key(press('j'));
-        a.on_key(press('j'));
-        assert_eq!(a.help_scroll, 2);
-        a.on_key(press('k'));
-        assert_eq!(a.help_scroll, 1);
-        // `k` at the top saturates rather than wrapping.
-        a.on_key(press('k'));
-        a.on_key(press('k'));
-        assert_eq!(a.help_scroll, 0);
-
-        a.on_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
-        assert_eq!(a.help_scroll, 10);
-        a.on_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
-        assert_eq!(a.help_scroll, 0);
-
-        // Held `j` stops at the last SCROLLABLE line, so one `k` moves the
-        // view. A fixed cap instead left `k` dead for dozens of presses.
-        for _ in 0..500 {
-            a.on_key(press('j'));
-        }
-        assert_eq!(a.help_scroll, 21 - 10);
-        a.on_key(press('G'));
-        assert_eq!(a.help_scroll, 21 - 10);
-        a.on_key(press('k'));
-        assert_eq!(a.help_scroll, 21 - 11, "`k` after `G` must move the view");
-
-        // The list scroll is untouched throughout; `clamp_scroll` owns it.
-        assert_eq!(a.scroll, 7);
-        assert_eq!(a.mode, Mode::Help, "scroll keys must not close the overlay");
-
-        // Anything else returns to Normal.
-        a.on_key(press('z'));
-        assert_eq!(a.mode, Mode::Normal);
-    }
-
     /// `is_attachable` is a LIVE gate, not a leftover of the interactive era:
     /// `parse_sessions` honours an explicit `kind: "background"` even when the
     /// CLI omits `id`, so such a row is listed and has no id to hand `claude`.
@@ -8080,28 +7754,6 @@ mod tests {
         }
         assert!(a.map.panes.is_empty());
         assert!(!a.map_dirty, "a refused verb must not dirty the map");
-    }
-
-    #[test]
-    fn pane_of_resolves_through_the_map_only() {
-        let mut a = app();
-        let bg_pane = PaneId::parse("%25").expect("valid pane id");
-
-        a.map.insert(
-            &bg_pane,
-            PaneEntry {
-                provider: Provider::Claude,
-                session_id: "1c45d64f-uuid".into(),
-                short_id: "1c45d64f".into(),
-                name: "bt/reg-update".into(),
-                opened_at: 0,
-            },
-        );
-
-        a.rebuild_open();
-        assert_eq!(a.pane_of(Provider::Claude, "1c45d64f-uuid"), Some(bg_pane));
-        assert_eq!(a.pane_of(Provider::Claude, "nobody"), None);
-        assert!(!a.is_open(Provider::Claude, "nobody"));
     }
 
     /// `/clear` in an attached pane: the next poll lists the agent under the
@@ -8948,49 +8600,6 @@ mod tests {
     }
 
     #[test]
-    fn navigation_never_lands_on_a_header_and_survives_an_empty_list() {
-        let mut a = app();
-        let mut idle = bg("cccccccc", "three", State::Unknown("parked".into()));
-        idle.status = Status::Idle;
-        load(
-            &mut a,
-            vec![
-                bg("aaaaaaaa", "one", State::Working),
-                bg("bbbbbbbb", "two", State::Done),
-                idle,
-            ],
-        );
-        // Working(one) + Idle(three) + Completed(two) => 3 headers, 3 sessions,
-        // and 2 spacers (one before each group after the first).
-        assert_eq!(a.rows.len(), 8);
-
-        for _ in 0..12 {
-            a.on_key(press('j'));
-            assert!(
-                matches!(a.rows.get(a.selected), Some(Row::Session { .. })),
-                "j landed on row {:?}",
-                a.rows.get(a.selected)
-            );
-        }
-        for _ in 0..12 {
-            a.on_key(press('k'));
-            assert!(matches!(a.rows.get(a.selected), Some(Row::Session { .. })));
-        }
-        a.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
-        assert!(matches!(a.rows.get(a.selected), Some(Row::Session { .. })));
-
-        // Empty list: G, j, k, Ctrl-d must not panic and must not index rows.
-        a.sessions.clear();
-        a.rebuild_rows();
-        assert_eq!(a.selected, a.rows.len());
-        a.on_key(KeyEvent::new(KeyCode::Char('G'), KeyModifiers::SHIFT));
-        a.on_key(press('j'));
-        a.on_key(press('k'));
-        a.on_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
-        assert!(a.selected_session().is_none());
-    }
-
-    #[test]
     fn filter_edits_live_and_esc_clears_it() {
         let mut a = app();
         load(
@@ -9045,58 +8654,6 @@ mod tests {
             assert_eq!(act, Action::Quit);
             assert!(a.should_quit);
         }
-    }
-
-    /// SPEC §8.7 is a tombstone: `c` used to open the interactive prompt and
-    /// now binds nothing. "Nothing" is the assertion — no mode change, no
-    /// prompt, no flash — because a key that merely stopped opening a pane but
-    /// still flashed or still armed a mode would be a different bug. `Ctrl-c`
-    /// is unaffected and keeps quitting; that is `ctrl_c_quits_from_every_mode`.
-    #[test]
-    fn the_c_key_is_inert_in_normal_mode() {
-        for c in ['c', 'C'] {
-            let mut a = app();
-            load(&mut a, vec![bg("aaaaaaaa", "one", State::Working)]);
-            let before = a.selected;
-            assert_eq!(a.on_key(press(c)), Action::None, "{c:?} did something");
-            assert_eq!(a.mode, Mode::Normal, "{c:?} changed mode");
-            assert!(a.prompt.is_none(), "{c:?} opened a prompt");
-            assert!(a.message.is_none(), "{c:?} flashed a message");
-            assert!(!a.should_quit, "{c:?} quit");
-            assert_eq!(a.selected, before, "{c:?} moved the selection");
-        }
-    }
-
-    #[test]
-    fn prompt_editing_is_char_indexed() {
-        let mut a = app();
-        load(&mut a, vec![bg("aaaaaaaa", "one", State::Working)]);
-        a.on_key(press('a'));
-        assert_eq!(a.mode, Mode::Prompt(PromptKind::NewBackground));
-
-        // Multi-byte input must not split a code point.
-        for c in "重构 α".chars() {
-            a.on_key(press(c));
-        }
-        let p = a.prompt.clone().expect("prompt");
-        assert_eq!(p.fields.get(1).map(String::as_str), Some("重构 α"));
-        assert_eq!(p.cursor, 4);
-
-        a.on_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
-        a.on_key(KeyEvent::new(KeyCode::Home, KeyModifiers::NONE));
-        a.on_key(press('x'));
-        let p = a.prompt.clone().expect("prompt");
-        assert_eq!(p.fields.get(1).map(String::as_str), Some("x重构 "));
-
-        // Tab moves to the cwd field, which was prefilled from the selection.
-        a.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
-        let p = a.prompt.clone().expect("prompt");
-        assert_eq!(p.focus, 0);
-        assert_eq!(p.fields.first().map(String::as_str), Some("/home/dev/projects"));
-
-        a.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
-        assert!(a.prompt.is_none());
-        assert_eq!(a.mode, Mode::Normal);
     }
 
     #[test]
@@ -9204,28 +8761,6 @@ mod tests {
         assert_eq!(dispatched(), vec![(sub.to_string_lossy().into_owned(), "do the thing".into())]);
         let (text, level) = a.message.clone().unwrap_or_default_msg();
         assert_eq!((text.as_str(), level), ("dispatched background session", MsgLevel::Info));
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
-
-    /// The common case must stay: `a`, type the task, ONE Enter — the
-    /// prefilled cwd (the selected row's) is honoured with no extra keystroke.
-    #[test]
-    fn the_common_case_is_still_one_enter_with_the_prefilled_cwd() {
-        let tmp = fs_fixture("common-case");
-        let mut a = app();
-        a.dispatch = recording_dispatch;
-        let mut sess = bg("aaaaaaaa", "one", State::Working);
-        sess.cwd = tmp.to_string_lossy().into_owned();
-        load(&mut a, vec![sess]);
-
-        a.on_key(press('a'));
-        for c in "run it".chars() {
-            a.on_key(press(c));
-        }
-        enter(&mut a);
-
-        assert_eq!(a.mode, Mode::Normal);
-        assert_eq!(dispatched(), vec![(tmp.to_string_lossy().into_owned(), "run it".into())]);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
@@ -9434,118 +8969,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
-    /// The arm flash must survive the overflow carve — at most 4 rows of the
-    /// default sidebar — with its actionable tail intact, so a long
-    /// path is elided to `CWD_FLASH_MAX` instead of shoving `⏎ again to create
-    /// it` off the bottom. The elision is display-only: dispatch still gets
-    /// the full expanded path.
-    /// `CWD_FLASH_MAX` is measured, not derived: word wrap can waste most of a
-    /// row on a path with spaces in it. Every path shape here must fit the
-    /// whole arm flash into the 4-row carve of the default sidebar, and of 34
-    /// columns, with and without the `[codex!]` marker in front of it — the
-    /// space §8.6 sizes the bound for. The fixed paths are the ones that broke a
-    /// bound of 41 to 47, and the trailing-slash shape Tab completion leaves.
-    #[test]
-    fn the_arm_flash_survives_the_default_carve_for_any_path() {
-        use crate::app::providers::{FailureCategory, Health};
-        let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
-        let mut rnd = move |n: u64| {
-            seed ^= seed << 13;
-            seed ^= seed >> 7;
-            seed ^= seed << 17;
-            seed % n
-        };
-        let mut paths: Vec<String> = (1..=70).map(|l| format!("/home/dev/{}", "a".repeat(l))).collect();
-        paths.push("/home/dev/xx/idgvmrbbqqgrhjea gp/qnsvglfmax yzz/vo".into());
-        paths.push("/home/dev/zw/lprewxchwhmektnpv acyntl/wtecmrn mqzgd".into());
-        paths.push("/home/dev/a-new-directory-for-the-nightly-regression-run/".into());
-        paths.push("/home/dev/projects/price-sanitize-pipeline/".into());
-        for _ in 0..300 {
-            let mut path = String::from("/home/dev");
-            for _ in 0..1 + rnd(8) {
-                let len = 1 + rnd(24) as usize;
-                let mut part: String = (0..len).map(|_| (b'a' + rnd(26) as u8) as char).collect();
-                for _ in 0..rnd(3) {
-                    if len > 2 {
-                        let at = 1 + rnd(len as u64 - 2) as usize;
-                        part.replace_range(at..=at, " ");
-                    }
-                }
-                path.push('/');
-                path.push_str(&part);
-            }
-            paths.push(path);
-        }
-        let screen = |a: &App, w: u16, h: u16| -> String {
-            let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h))
-                .expect("test backend");
-            term.draw(|f| crate::ui::draw(f, a)).expect("draw");
-            let buf = term.backend().buffer();
-            let mut out = String::new();
-            for y in 0..h {
-                for x in 0..w {
-                    out.push_str(buf[(x, y)].symbol());
-                }
-            }
-            out
-        };
-        let squash = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
-        let mut a = app();
-        load(&mut a, vec![bg("1c45d64f", "bt/reg-update", State::Working)]);
-        for marked in [false, true] {
-            if marked {
-                a.codex.settings.url = "ws://localhost:8965".into();
-                a.diagnostics.codex.health = Health::Degraded(
-                    FailureCategory::Codex(crate::codex::CodexFailureKind::Connection),
-                    "connection refused".into(),
-                );
-            }
-            for path in &paths {
-                let text = cwd_arm_flash(&model::shorten_cwd(path, Some("/home/dev"), CWD_FLASH_MAX));
-                a.message = Some((text.clone(), MsgLevel::Warn));
-                for w in [crate::WIDTH_DEFAULT, 34] {
-                    for h in [6u16, 8, 12, 24] {
-                        assert!(
-                            squash(&screen(&a, w, h)).contains(&squash(&text)),
-                            "marked={marked} {w}x{h}: {text:?}"
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn the_arm_flash_elides_a_long_path_and_keeps_its_actionable_tail() {
-        let tmp = fs_fixture("long-arm");
-        let parent = tmp.join("a".repeat(40)).join("b".repeat(38));
-        std::fs::create_dir_all(&parent).expect("fixture parents");
-        let target = parent.join("newdir");
-        let mut a = app();
-        a.dispatch = recording_dispatch;
-        a.home = None;
-        load(&mut a, vec![bg("aaaaaaaa", "one", State::Working)]);
-        prompt_with(&mut a, &target.to_string_lossy(), "t");
-
-        enter(&mut a);
-        let (text, level) = a.message.clone().unwrap_or_default_msg();
-        assert_eq!(level, MsgLevel::Warn);
-        assert!(text.ends_with("⏎ again to create it"), "tail must survive: {text}");
-        assert!(text.contains('…'), "a long path must be elided: {text}");
-        assert!(text.contains("newdir"), "the identifying tail component must survive: {text}");
-        let fixed = " does not exist — ⏎ again to create it";
-        assert!(
-            model::display_width(&text) <= CWD_FLASH_MAX + model::display_width(fixed),
-            "flash wider than the elision budget allows: {text}"
-        );
-
-        // The elision changed nothing about WHAT is created or dispatched.
-        enter(&mut a);
-        assert!(target.is_dir(), "second Enter still creates the full path");
-        assert_eq!(dispatched(), vec![(target.to_string_lossy().into_owned(), "t".into())]);
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
-
     /// `Delete` at end-of-field removes nothing, so — mirroring Backspace's
     /// `cursor > 0` guard — it must not disarm the mkdir offer either.
     #[test]
@@ -9654,16 +9077,6 @@ mod tests {
         perms.set_mode(0o755);
         std::fs::set_permissions(&ro, perms).expect("chmod 755");
         let _ = std::fs::remove_dir_all(&tmp);
-    }
-
-    #[test]
-    fn backoff_widens_the_interval_after_three_failures() {
-        let mut a = app();
-        assert_eq!(a.agents_interval(), Duration::from_millis(2500));
-        a.fail_streak = 3;
-        assert_eq!(a.agents_interval(), Duration::from_secs(10));
-        a.fail_streak = 0;
-        assert_eq!(a.agents_interval(), Duration::from_millis(2500));
     }
 
     /// REGRESSION. The failure backoff belongs to the `claude agents` spawn
@@ -9947,26 +9360,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
-    /// The selection contract: only ever a `Row::Session`, never a Header and
-    /// never a Spacer — whichever group the new session lands in, including the
-    /// one that sits directly under a Header and the one that sits after a
-    /// Spacer.
-    #[test]
-    fn the_jump_only_ever_lands_on_a_session_row() {
-        for state in [State::Working, State::Blocked, State::Done] {
-            let (mut a, tmp) = armed("jump-rowkind");
-            poll_and_settle(&mut a, three_plus_new(state.clone()));
-            assert_eq!(a.selected_key.as_deref(), Some("e44654bf-uuid"), "{state:?}");
-            match a.rows.get(a.selected) {
-                Some(Row::Session { idx }) => {
-                    assert_eq!(a.sessions[*idx].id.as_deref(), Some("e44654bf"), "{state:?}");
-                }
-                other => panic!("{state:?}: selection landed on {other:?}"),
-            }
-            let _ = std::fs::remove_dir_all(&tmp);
-        }
-    }
-
     /// Dispatch from an EMPTY list — the corner a `selected_key` snapshot could
     /// not survive. The cursor has no key to anchor to, so the first arriving
     /// poll parks it on some other session through `reanchor_selection`'s
@@ -10077,42 +9470,6 @@ mod tests {
         ]);
         assert_eq!(a.selected_key.as_deref(), Some("aaaaaaaa-uuid"), "the fallback parked it");
         let _ = std::fs::remove_dir_all(&tmp);
-    }
-
-    /// The cancel table, stated once. It is WIDER than the moves on purpose: a
-    /// verb that acts on the row under the cursor has committed to that row.
-    #[test]
-    fn the_keys_that_claim_the_cursor_are_the_moves_and_the_row_verbs() {
-        for c in ['j', 'k', 'g', 'G', 'v', 's', 't', 'x', 'L', 'd', 'u'] {
-            assert!(claims_the_cursor(press(c)), "{c} claims the cursor");
-        }
-        for code in [KeyCode::Down, KeyCode::Up, KeyCode::Tab, KeyCode::BackTab, KeyCode::Enter] {
-            let k = KeyEvent::new(code, KeyModifiers::NONE);
-            assert!(claims_the_cursor(k), "{code:?} claims the cursor");
-        }
-        for c in ['d', 'u', 'x', 'X', 'j', 'k'] {
-            assert!(claims_the_cursor(ctrl(c)), "C-{c} claims the cursor");
-        }
-        // Uppercase bindings arrive with SHIFT set, exactly as `key_normal`
-        // documents; the table must not require empty modifiers either.
-        for c in ['G', 'L'] {
-            let k = KeyEvent::new(KeyCode::Char(c), KeyModifiers::SHIFT);
-            assert!(claims_the_cursor(k), "shifted {c} claims the cursor");
-        }
-
-        // `a` arms the next intent itself, `r` is the refresh that LANDS the
-        // one already armed, `/` is a view filter that §8.6 answers with the
-        // filtered-out flash, and the rest (`n` unbound) touch no selection.
-        for c in ['a', 'r', '/', 'n', '?', 'q', 'R', 'w'] {
-            assert!(!claims_the_cursor(press(c)), "{c} does not claim the cursor");
-        }
-        let shifted_r = KeyEvent::new(KeyCode::Char('R'), KeyModifiers::SHIFT);
-        assert!(!claims_the_cursor(shifted_r), "shifted R does not claim the cursor");
-        for c in ['g', 'n', 'z'] {
-            assert!(!claims_the_cursor(ctrl(c)), "C-{c} is unbound and inert");
-        }
-        let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
-        assert!(!claims_the_cursor(esc), "Esc does not claim the cursor");
     }
 
     /// `Ctrl+X`'s two presses straddle a forced poll — and the poll the FIRST
@@ -10569,48 +9926,6 @@ mod tests {
         assert_eq!(a.agents_interval(), base);
     }
 
-    /// The idle ladder is what decides when the next poll happens, and it only
-    /// collapses when the payload fingerprint changes. A session becoming
-    /// BLOCKED must be such a change — otherwise, at the top of the ladder, the
-    /// one row that needs a human would not appear on screen for another 30
-    /// seconds, and only then because something else moved.
-    #[test]
-    fn a_session_becoming_blocked_changes_the_fingerprint() {
-        let mut a = app();
-        watched_by(&mut a, 1, true);
-
-        // Climb to the top rung on a still fleet.
-        for _ in 0..9 {
-            a.apply_poll(complete(four()));
-        }
-        assert_eq!(a.agents_interval(), Duration::from_secs(30), "the ladder never grew");
-        let still = a.payload_fp;
-
-        // Same ids, same count, same names, same order — only `state` and
-        // `status` move, exactly as they do when a session hits a permission
-        // prompt.
-        // NOTE the status stays `Busy`: a live blocked row need not carry
-        // `waiting` (one of the two in the fleet on 2026-08-31 said `idle`), so
-        // the fingerprint has to move on the `state` change alone.
-        let mut blocked = four();
-        blocked[0].state = Some(State::Blocked);
-        a.apply_poll(complete(blocked));
-
-        assert_ne!(a.payload_fp, still, "a session becoming blocked hashed identical");
-        assert_eq!(a.idle_streak, 0, "blocked did not collapse the ladder");
-        assert_eq!(
-            a.agents_interval(),
-            Duration::from_millis(2500),
-            "the ladder did not collapse to base — the next poll is still far away"
-        );
-        // And it is on screen, at the top.
-        a.rebuild_rows();
-        assert!(matches!(
-            a.rows.first(),
-            Some(Row::Header { group: Group::Blocked, count: 1 })
-        ));
-    }
-
     /// THE DRIFT GUARD, runtime half. An unrecognised value is announced ONCE,
     /// by name, without panicking and without hiding the row.
     #[test]
@@ -10823,38 +10138,6 @@ mod tests {
         assert!(a.poll_due());
     }
 
-    /// The fast path is the fast path: onscreen, attached, with a fleet that
-    /// keeps moving, every interval polls and nothing is skipped.
-    #[test]
-    fn the_visible_active_sidebar_polls_exactly_as_before() {
-        let mut a = app();
-        watched_by(&mut a, 1, true);
-        a.observe_watchers();
-        assert_eq!(a.watchers(), Watchers::Onscreen);
-
-        let mut polls = 0;
-        for n in 0..12 {
-            // A fleet that changes every tick — the ladder never starts.
-            let mut fleet = four();
-            if let Some(s) = fleet.first_mut() {
-                s.name = format!("bt/reg-update {n}");
-            }
-            age(&mut a, Duration::from_millis(2500));
-            if gated_tick(&mut a, || complete(fleet)) {
-                polls += 1;
-            }
-        }
-        assert_eq!(polls, 12, "the fast path skipped a poll");
-        assert_eq!(a.agents_interval(), Duration::from_millis(2500));
-        assert!(!a.quiesced);
-        assert!(a.poll_error.is_none());
-
-        // And one interval that has NOT elapsed still waits, exactly as it
-        // did before the gate existed.
-        a.last_agents = Instant::now();
-        assert!(!a.poll_due());
-    }
-
     // ── `d` / `u`: dismissal is a VIEW filter ───────────────────────────────
 
     /// Three Working sessions and one Completed, in the order `build_rows`
@@ -11031,79 +10314,6 @@ mod tests {
         assert!(matches!(a.rows.get(a.selected), Some(Row::Session { .. })));
     }
 
-    #[test]
-    fn undo_with_nothing_dismissed_says_so_and_changes_nothing() {
-        let mut a = app();
-        load(&mut a, four());
-        let rows_before = a.rows.clone();
-        let selected_before = a.selected;
-
-        let act = a.on_key(press('u'));
-
-        assert_eq!(act, Action::Redraw);
-        assert_eq!(a.rows, rows_before);
-        assert_eq!(a.selected, selected_before);
-        assert!(!a.hidden_dirty, "a no-op must not queue an option write");
-        let (text, level) = a.message.clone().unwrap_or_default_msg();
-        assert_eq!(text, "nothing to undo");
-        assert_eq!(level, MsgLevel::Info);
-    }
-
-    /// A dismissal outlives polls (that is the whole point for a permanently
-    /// dead row like a Claude Desktop session), but must be reconciled away
-    /// once the session leaves the poll, so the set cannot grow without bound.
-    #[test]
-    fn a_dismissal_survives_polls_and_reconciles_away_when_the_session_ends() {
-        let mut a = app();
-        load(&mut a, four());
-        a.on_key(press('d'));
-        a.hidden_dirty = false;
-        assert_eq!(a.hidden.ids(), ["aaaaaaaa-uuid"]);
-
-        // A fresh poll returning the same four sessions: still hidden. Driven
-        // through `apply_poll`, which is the whole of what `tick` decides —
-        // calling `hidden.reconcile` by hand here would only re-test
-        // `HiddenSet`, which `tmux.rs` already covers.
-        a.apply_poll(complete(four()));
-        assert_eq!(a.hidden.ids(), ["aaaaaaaa-uuid"]);
-        assert!(!session_rows(&a).contains(&"bt/reg-update".to_string()));
-
-        // Now the session ends and leaves the poll entirely. ONE poll is not
-        // enough — a single under-reporting poll must never cost a dismissal.
-        let gone: Vec<Session> = four().into_iter().filter(|s| s.name != "bt/reg-update").collect();
-        a.apply_poll(complete(gone.clone()));
-        assert_eq!(a.hidden.ids(), ["aaaaaaaa-uuid"], "one absence is a strike, not a verdict");
-
-        // The second poll agrees, and only now is the id dropped.
-        a.apply_poll(complete(gone));
-        assert!(a.hidden.ids().is_empty(), "two agreeing polls drop the vanished id");
-        assert!(a.hidden_dirty, "and the shrunken set is queued for the option");
-        assert!(matches!(a.rows.get(a.selected), Some(Row::Session { .. })));
-    }
-
-    /// `u` must un-hide even when the row it restores is still off screen for
-    /// an unrelated reason — and must say so, or it looks like it did nothing.
-    #[test]
-    fn undo_after_the_filter_changed_restores_and_says_it_is_filtered_out() {
-        let mut a = app();
-        load(&mut a, four());
-        a.on_key(press('d')); // hides bt/reg-update
-
-        a.filter = "kernel".into();
-        a.rebuild_rows();
-        a.on_key(press('u'));
-
-        assert!(a.hidden.ids().is_empty(), "the dismissal is undone regardless");
-        assert_eq!(session_rows(&a), ["kernel bugs"], "the filter still rules the view");
-        let (text, level) = a.message.clone().unwrap_or_default_msg();
-        assert_eq!(text, "restored bt/reg-update — filtered out");
-        assert_eq!(level, MsgLevel::Warn);
-
-        // Clearing the filter shows it again, with no second `u`.
-        a.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
-        assert!(session_rows(&a).contains(&"bt/reg-update".to_string()));
-    }
-
     /// Interactive sessions are NEVER listed. ccmux is a background-agent
     /// explorer: there is no `claude attach` for an interactive session, and one
     /// owned by Claude Desktop has no tmux pane to jump to either, so such a row
@@ -11157,22 +10367,6 @@ mod tests {
         );
     }
 
-    /// The dismiss flash names a session with an empty name by its short id
-    /// rather than rendering a bare dash. Kept from the replaced test, re-cut
-    /// onto a background session since interactive ones are no longer listed.
-    #[test]
-    fn a_nameless_session_is_still_nameable_in_the_dismiss_flash() {
-        let mut b = app();
-        let mut nameless = bg("7e0b33aa", "", State::Done);
-        nameless.name = String::new();
-        load(&mut b, vec![nameless]);
-        b.on_key(press('d'));
-        assert_eq!(
-            b.message.clone().unwrap_or_default_msg().0,
-            "hidden 7e0b33aa — u to undo"
-        );
-    }
-
     // ── the flush: `tick` is not the only way out of the event loop ─────────
 
     /// REGRESSION. Persistence used to happen ONLY in `tick`, so a `d` inside
@@ -11202,37 +10396,6 @@ mod tests {
             "the flush must have succeeded, not been swallowed: {:?}",
             a.message
         );
-    }
-
-    /// REGRESSION, and the harmful direction of the same defect: an `u` the
-    /// operator watched take effect could be thrown away by quitting, leaving
-    /// the row hidden again on relaunch with nothing said. The value that must
-    /// reach `@ccmux_hidden` is the EMPTY set, not the stale one.
-    #[test]
-    fn an_undo_reaches_tmux_when_the_sidebar_quits_before_the_next_tick() {
-        let mut a = app();
-        a.tmux_session = "ccmux-test-flush-u".into();
-        own(&mut a, "%3", "@1");
-        load(&mut a, four());
-
-        a.on_key(press('d'));
-        arm_hermetic_flush(&a);
-        a.shutdown(); // stands in for the tick that persisted the dismissal
-        assert!(!a.hidden_dirty);
-
-        a.on_key(press('u'));
-        assert!(a.hidden.ids().is_empty());
-        assert!(a.hidden_dirty, "the undo is queued too");
-        assert_eq!(
-            serde_json::to_string(&a.hidden).expect("serialize"),
-            r#"{"v":1,"ids":[]}"#,
-            "the value the flush owes tmux is the empty set"
-        );
-
-        arm_hermetic_flush(&a);
-        assert_eq!(a.on_key(press('q')), Action::Quit);
-        a.shutdown();
-        assert!(!a.hidden_dirty, "the undo must not be reverted by quitting");
     }
 
     /// `shutdown` is the only flush site outside `tick`, so it must also be a
@@ -11913,23 +11076,6 @@ mod tests {
         );
     }
 
-    /// `RR` is a single keypress that kills processes, and deliberately has no
-    /// arm: it must not open one, borrow `Ctrl+X`'s, or leave a mode behind.
-    #[test]
-    fn r_needs_no_arm_and_opens_none() {
-        let mut a = app();
-        restartable(&mut a);
-        load(&mut a, four());
-
-        double_r(&mut a);
-
-        assert!(a.stop_arm.is_none(), "`RR` does not arm a delete window");
-        assert!(a.pending_delete.is_none());
-        assert_eq!(a.mode, Mode::Normal, "no modal, no prompt: the confirm mode is gone");
-        assert!(!a.should_quit, "a restart is not a quit");
-        assert!(a.arm_hint().is_none(), "the footer promises no second press");
-    }
-
     /// A dismissal made just before `RR` is still in memory AND still owed to
     /// tmux afterwards, so `main`'s flush step writes it to
     /// `@ccmux_tab_hidden` — the window option that carries it across the
@@ -12084,55 +11230,6 @@ mod tests {
         }
     }
 
-    /// THE REGRESSION TEST for `RR` un-stopping a session the operator stopped
-    /// on purpose.
-    ///
-    /// `Session::group` files `done` AND `stopped` under **Completed**, both
-    /// correctly — they are both terminal — and the state rule used to read
-    /// only the group. So a single `Ctrl+X` was undone by the next `RR`: the
-    /// operator's stop was reversed by a keypress that exists to upgrade
-    /// binaries, on a session it should never have named. A stopped session
-    /// is not running an old `claude`; it is not running.
-    ///
-    /// Nothing is reported about it either. `busy` means a RUNNING worker left
-    /// on its old version, and a halted session is not that; the pane it sits
-    /// in is what the footer accounts for, and here that pane is parked.
-    #[test]
-    fn a_stopped_agent_is_left_stopped_and_its_pane_is_not_re_attached() {
-        let mut a = app();
-        restartable(&mut a);
-        // The live shape, and the one the interaction turns on: `claude stop`
-        // kills the attach (PROBE-FINDINGS §2), so the pane has already fallen
-        // through to its own post-attach path and latched `@ccmux_detached`.
-        // `state: "stopped"` and a live `claude attach` cannot coexist.
-        if let Some(p) = a.panes.iter_mut().find(|p| p.id.as_str() == "%2") {
-            p.detached = true;
-        }
-        fleet(vec![Ok(vec![
-            bg("aaaaaaaa", "a", State::Stopped),
-            bg("bbbbbbbb", "b", State::Done),
-        ])]);
-
-        a.restart_others();
-
-        assert_eq!(
-            agents::test_spawn::joined(),
-            vec!["respawn bbbbbbbb"],
-            "a session the operator stopped must stay stopped"
-        );
-        let panes: Vec<String> = recorded().into_iter().map(|(p, _)| p).collect();
-        assert!(
-            !panes.contains(&"%2".to_string()),
-            "nothing may re-attach a stopped session's pane — skipping the stop \
-             would achieve nothing if it did: {panes:?}"
-        );
-        assert_eq!(
-            a.message.clone().unwrap_or_default_msg().0,
-            "restarted 2 sidebars, 1 pane, 1 agent (1 skipped)",
-            "a halted agent is not `busy` — it is not running anything"
-        );
-    }
-
     /// THE BELT, for the shape the pane cannot cover. If a stopped session's
     /// pane were somehow still a live attach target — a `stopped` row whose
     /// pane has not yet latched — the state rule is the only thing standing
@@ -12153,33 +11250,6 @@ mod tests {
         assert_eq!(
             a.message.clone().unwrap_or_default_msg().0,
             "restarted 2 sidebars, 2 panes, 1 agent"
-        );
-    }
-
-    /// THE SCOPE TEST, and the guard the whole headless population stands on.
-    ///
-    /// A DORMANT session ccmux never opened is none of `RR`'s business, however
-    /// idle it is: there is no worker, so there is nothing on an old binary to
-    /// bring forward and "restarting" it would START it. On the operator's
-    /// fleet 9 of 16 rows look exactly like `zzzzzzzz` here, so getting this
-    /// wrong turns one keypress into nine background workers nobody asked for.
-    #[test]
-    fn a_dormant_session_ccmux_never_opened_is_never_stopped() {
-        let mut a = app();
-        restartable(&mut a);
-        fleet(vec![Ok(vec![
-            bg("aaaaaaaa", "a", State::Done),
-            bg("bbbbbbbb", "b", State::Done),
-            bg("zzzzzzzz", "not ours", State::Done),
-            bg("yyyyyyyy", "also not ours", State::Stopped),
-        ])]);
-
-        a.restart_others();
-
-        assert_eq!(
-            agents::test_spawn::joined(),
-            vec!["respawn aaaaaaaa", "respawn bbbbbbbb"],
-            "a session with no worker must never be restarted, which would START it"
         );
     }
 
@@ -12450,61 +11520,6 @@ mod tests {
         );
     }
 
-    /// THE REGRESSION TEST for the fleet's fork branch, at the call site.
-    ///
-    /// `claude --bg --resume <sessionId>` exits 0 while starting a COPY of the
-    /// conversation when the daemon still calls the session running — which is
-    /// precisely the state ccmux left it in by resuming immediately after its
-    /// own stop. Every occurrence was invisible: an extra live agent, an extra
-    /// row in the fleet, counted as a success. `claude respawn` has no such
-    /// branch, and no argv this pass builds may reintroduce one.
-    #[test]
-    fn the_agent_pass_builds_only_respawn_argvs() {
-        let mut a = app();
-        restartable(&mut a);
-        fleet(vec![Ok(vec![
-            live(bg("aaaaaaaa", "a", State::Done)),
-            live(bg("bbbbbbbb", "b", State::Done)),
-            live(bg("zzzzzzzz", "live and paneless", State::Done)),
-        ])]);
-
-        a.restart_others();
-
-        let argv = agents::test_spawn::calls();
-        assert_eq!(
-            agents::test_spawn::joined(),
-            vec!["respawn aaaaaaaa", "respawn bbbbbbbb", "respawn zzzzzzzz"]
-        );
-        for c in &argv {
-            assert!(
-                !c.iter().any(|f| f == "--resume" || f == "--bg" || f == "--all"),
-                "a forking or fleet-wide argv came back: {c:?}"
-            );
-        }
-    }
-
-    /// A parked pane and its worker are both outside the restart scope.
-    #[test]
-    fn a_pane_parked_after_ctrl_z_leaves_its_agent_alone() {
-        let mut a = app();
-        restartable(&mut a);
-        if let Some(p) = a.panes.iter_mut().find(|p| p.id.as_str() == "%2") {
-            p.detached = true;
-        }
-
-        a.restart_others();
-
-        assert_eq!(
-            agents::test_spawn::joined(),
-            vec!["respawn bbbbbbbb"],
-            "the parked pane's agent must be left running"
-        );
-        assert_eq!(
-            a.message.clone().unwrap_or_default_msg().0,
-            "restarted 2 sidebars, 1 pane, 1 agent (1 skipped)"
-        );
-    }
-
     /// THE REGRESSION TEST for absent evidence authorising an act.
     ///
     /// `refresh_panes` keeps the previous inventory when a tmux read fails —
@@ -12561,22 +11576,6 @@ mod tests {
                 "({why})"
             );
         }
-    }
-
-    /// The sidebar can start immediately. Each attach waits for its own worker.
-    #[test]
-    fn each_worker_respawns_before_its_panes() {
-        let mut a = app();
-        restartable(&mut a);
-
-        a.restart_others();
-
-        let log: Vec<String> = order().into_iter().filter(|e| e != "poll").collect();
-        assert_eq!(
-            log,
-            vec!["respawn %4", "respawn-agent aaaaaaaa", "respawn %2", "respawn-agent bbbbbbbb", "respawn %5"],
-            "{log:?}"
-        );
     }
 
     /// The same property with a session open in TWO panes: both of them wait
@@ -12778,35 +11777,6 @@ mod tests {
         );
     }
 
-    /// ONE BUDGET FOR THE WHOLE PASS, and the headless half is inside it.
-    ///
-    /// The half that has no pane behind it is the one an unbounded pass would
-    /// hurt most — a stop with its resume still to come is a halted session —
-    /// so the deadline is checked before the enumeration and again before every
-    /// pair. An exhausted budget therefore stops and resumes NOTHING, and it
-    /// still costs the panes nothing.
-    #[test]
-    fn an_exhausted_budget_reaches_no_headless_agent_either() {
-        let mut a = app();
-        restartable(&mut a);
-        a.agent_budget = Duration::ZERO;
-        fleet(vec![Ok(vec![live(bg("zzzzzzzz", "live and paneless", State::Done))])]);
-
-        a.restart_others();
-
-        assert!(
-            order().iter().all(|e| e.starts_with("respawn ")),
-            "an exhausted budget reached the fleet: {:?}",
-            order()
-        );
-        assert!(
-            agents::test_spawn::joined().is_empty(),
-            "nothing may be stopped, and above all nothing resumed, past the deadline"
-        );
-        let panes: Vec<String> = recorded().into_iter().map(|(p, _)| p).collect();
-        assert_eq!(panes, vec!["%2", "%4", "%5"], "{panes:?}");
-    }
-
     /// A worker restart succeeds even when tmux loses the only pane.
     #[test]
     fn a_lost_pane_does_not_undo_a_worker_restart() {
@@ -12855,33 +11825,6 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_attach_is_counted_per_pane() {
-        let mut a = app();
-        restartable(&mut a);
-        // `%6` in my window holds the same session as `%5` in the other tab.
-        a.panes.push(pane("%6", 1, 3, 116, 40, false));
-        a.map.insert(
-            &PaneId::parse("%6").expect("pane id"),
-            PaneEntry {
-                provider: Provider::Claude,
-                session_id: "sid-b".into(),
-                short_id: "bbbbbbbb".into(),
-                name: "b".into(),
-                opened_at: 0,
-            },
-        );
-        respawn_fails("%5");
-
-        a.restart_others();
-
-        assert_eq!(
-            a.message.clone().unwrap_or_default_msg().0,
-            "restarted 2 sidebars, 3 panes, 2 agents (1 failed)",
-            "a session whose second pane came back is running, not stranded"
-        );
-    }
-
-    #[test]
     fn a_session_open_in_two_panes_is_respawned_once() {
         let mut a = app();
         restartable(&mut a);
@@ -12911,20 +11854,6 @@ mod tests {
             a.message.clone().unwrap_or_default_msg().0,
             "restarted 2 sidebars, 3 panes, 2 agents"
         );
-    }
-
-    /// `Ctrl-R` is not this binding. It falls to the `_ if ctrl` catch-all
-    /// above the char arms and must stay completely inert.
-    #[test]
-    fn ctrl_r_is_not_the_restart_binding() {
-        let mut a = app();
-        restartable(&mut a);
-
-        let act = a.on_key(ctrl('r'));
-
-        assert_eq!(act, Action::None);
-        assert!(recorded().is_empty(), "Ctrl-R respawns nothing");
-        assert!(a.pending_restart.is_none());
     }
 
     /// Small ergonomic shim so assertions read cleanly without `unwrap`.

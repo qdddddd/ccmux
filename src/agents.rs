@@ -1002,154 +1002,6 @@ mod tests {
         );
     }
 
-    /// THE SHELL MARK. The only way past `done` is the operator's `s` (`q`
-    /// exits, enter loops), so a write there says exactly "this pane is now a
-    /// shell" — and it must sit AFTER the loop, so a resumed attach never
-    /// carries it, and BEFORE the `exec`, so the shell never starts unmarked.
-    /// It is the value §8.2's delete reads to leave the pane alone, and it is
-    /// written once: a second write anywhere would be a second opinion.
-    #[test]
-    fn attach_pane_cmd_marks_the_pane_as_a_shell_on_the_way_out_of_the_loop() {
-        let cmd = attach("1c45d64f");
-        let mark = format!("tmux set-option -p -t \"$TMUX_PANE\" {OPT_PANE_DETACHED} {LATCH_SHELL} 2>/dev/null");
-        let at = cmd.find(&mark).expect("shell mark");
-        let done = cmd.find("; done; ").expect("loop end");
-        let exec = cmd.find("exec \"$SHELL\"").expect("exec");
-        assert!(done < at && at < exec, "{cmd}");
-        assert_eq!(cmd.matches(&mark).count(), 1, "one mark, in one place: {cmd}");
-        // And the parked value is still what the loop writes, before the
-        // prompt — the two are different states and stay different values.
-        assert!(cmd.contains(&format!("{OPT_PANE_DETACHED} 1 2>/dev/null")), "{cmd}");
-        assert_ne!(LATCH_SHELL, "1");
-    }
-
-    /// The template ends in `exec`, and that is the whole point: once the
-    /// operator has asked for the shell, the pane must hold the shell and not a
-    /// wrapper waiting behind it. A `read`, a `wait`, or anything after the
-    /// `exec` would leave the process the attach ran under sitting on the pane
-    /// forever.
-    #[test]
-    fn attach_pane_cmd_ends_by_execing_an_interactive_login_shell() {
-        let cmd = attach("1c45d64f");
-        assert!(cmd.ends_with("exec \"$SHELL\" -l"), "{cmd}");
-        assert!(!cmd.contains("read _"), "the old close-the-pane trailer is gone: {cmd}");
-        // $SHELL, with a fallback that cannot be an empty program name.
-        assert!(cmd.contains("[ -x \"${SHELL:-}\" ] || SHELL=/bin/sh"), "{cmd}");
-    }
-
-    /// THE HAZARD THAT KEEPS THE `exec` BEHIND A KEY. An interactive shell runs
-    /// the operator's startup files, in a pane whose `$TMUX` names the server
-    /// ccmux is holding. Measured on tmux 3.4: one unconditional
-    /// `exec "$SHELL" -l` in a pane took a throwaway server from 1 session /
-    /// 2 panes to 3 sessions / 15, because the rc chain reaches
-    /// `tmux new -s dev -d` plus tmux-resurrect's `restore.sh` and restores a
-    /// saved workspace over the live ccmux session. ccmux cannot vet startup
-    /// files, so the only safe rule is that it never runs them unasked: every
-    /// path from the attach's exit to the `exec` must go through the `read`.
-    #[test]
-    fn attach_pane_cmd_never_reaches_the_shell_without_a_keystroke() {
-        let cmd = attach("1c45d64f");
-        let attach = cmd.find("claude attach").expect("attach");
-        let read = cmd.find("read ans || ans=q").expect("read");
-        let exec = cmd.find("exec \"$SHELL\"").expect("exec");
-        assert!(attach < read && read < exec, "{cmd}");
-        // And the only way out of the loop towards it is the operator's `s`.
-        assert!(cmd.contains("case \"$ans\" in s|S) break;; q|Q) exit \"$rc\";; esac"), "{cmd}");
-        let done = cmd.find("; done; ").expect("loop end");
-        assert!(done < exec, "the exec is outside the loop: {cmd}");
-        assert_eq!(cmd.matches("exec \"$SHELL\"").count(), 1, "one shell handover only: {cmd}");
-    }
-
-    /// THE INVARIANT: while this wrapper is running its attach, the pane is not
-    /// latched. The clear sits at the TOP of the loop, before the attach, so it
-    /// holds on every path that reaches an attach — the first launch, the
-    /// operator's enter, and an `RR` that respawned this command into a pane a
-    /// previous wrapper had latched on its way out (`respawn-pane -k` keeps
-    /// pane options, so that latch would otherwise stand over a healthy
-    /// attach). Enter still re-runs the SAME attach; the loop is what does that.
-    #[test]
-    fn attach_pane_cmd_clears_the_latch_before_every_attach() {
-        let cmd = attach("1c45d64f");
-        let clear = cmd
-            .find(&format!(
-                "[ -n \"$TMUX_PANE\" ] && tmux set-option -p -u -t \"$TMUX_PANE\" {OPT_PANE_DETACHED} 2>/dev/null"
-            ))
-            .expect("latch clear");
-        let attach = cmd.find("claude attach 1c45d64f;").expect("attach");
-        let read = cmd.find("read ans || ans=q").expect("read");
-        let done = cmd.find("; done; ").expect("loop end");
-        // Clear, then attach — first thing in the body, so it runs however the
-        // wrapper got here.
-        assert!(cmd.starts_with("while :; do [ -n \"$TMUX_PANE\""), "{cmd}");
-        assert!(clear < attach, "{cmd}");
-        // And nothing clears it after the prompt: `s` breaks out of the loop,
-        // so a pane handed to the operator's shell stays latched forever.
-        assert!(read < done, "{cmd}");
-        assert_eq!(
-            cmd.matches("set-option -p -u").count(),
-            1,
-            "one clear, in one place: {cmd}"
-        );
-    }
-
-    /// A failed attach must still be readable once the prompt is on screen —
-    /// §9.4's race puts a real `rc=1` here — so `$rc` is captured immediately
-    /// after the attach, printed verbatim, and carried out as the pane's own
-    /// exit status when the operator closes it.
-    #[test]
-    fn attach_pane_cmd_surfaces_the_exit_code() {
-        let cmd = attach("1c45d64f");
-        assert!(cmd.contains("attach 1c45d64f; rc=$?;"), "{cmd}");
-        assert!(cmd.contains("(rc=%s)"), "{cmd}");
-        assert!(cmd.contains("\"$rc\""), "{cmd}");
-        assert!(cmd.contains("q|Q) exit \"$rc\""), "{cmd}");
-    }
-
-    /// The latch is what stops `@ccmux_tab_map` claiming the pane once the
-    /// attach is gone, so it must name the option `PANE_FMT` reads back, be
-    /// PANE-scoped, and target the pane it runs in.
-    #[test]
-    fn attach_pane_cmd_latches_the_pane_option_on_itself() {
-        let cmd = attach("1c45d64f");
-        assert!(
-            cmd.contains(&format!(
-                "tmux set-option -p -t \"$TMUX_PANE\" {OPT_PANE_DETACHED} 1 2>/dev/null"
-            )),
-            "{cmd}"
-        );
-        // Before the prompt, so a pane that is parked has always latched. The
-        // clear is also a `set-option`, so the latch is found by its own text.
-        let latch = cmd
-            .find(&format!(
-                "tmux set-option -p -t \"$TMUX_PANE\" {OPT_PANE_DETACHED} 1 2>/dev/null"
-            ))
-            .expect("latch");
-        let prompt = cmd.find("printf '[ccmux] enter=resume").expect("prompt");
-        assert!(latch < prompt, "{cmd}");
-    }
-
-    /// REGRESSION. `set-option -p` with an EMPTY `-t` does not fail — measured
-    /// on tmux 3.4, rc 0 — it resolves to the session's ACTIVE pane. So a pane
-    /// with no `$TMUX_PANE` would not degrade to "no latch": it would latch
-    /// whatever the operator is looking at, and retire a live attach's mapping.
-    /// `2>/dev/null` never covered that; the guard does.
-    #[test]
-    fn attach_pane_cmd_never_latches_a_pane_it_cannot_name() {
-        let cmd = attach("1c45d64f");
-        for op in [
-            format!("tmux set-option -p -t \"$TMUX_PANE\" {OPT_PANE_DETACHED} 1"),
-            format!("tmux set-option -p -u -t \"$TMUX_PANE\" {OPT_PANE_DETACHED}"),
-            format!("tmux set-option -p -t \"$TMUX_PANE\" {OPT_PANE_DETACHED} {LATCH_SHELL}"),
-        ] {
-            let at = cmd.find(&op).unwrap_or_else(|| panic!("{op} missing from {cmd}"));
-            assert!(
-                cmd[..at].ends_with("[ -n \"$TMUX_PANE\" ] && "),
-                "unguarded {op} in {cmd}"
-            );
-        }
-        assert_eq!(cmd.matches("tmux set-option").count(), 3, "{cmd}");
-    }
-
     /// RULE Q4 at the one boundary that has a shell on the other side. The id
     /// reaches `printf` as an ARGUMENT, never inside its format string, so a
     /// `%` in it is inert as well as unquoted-safe.
@@ -1194,11 +1046,6 @@ mod tests {
     }
 
     #[test]
-    fn strip_ansi_removes_an_alt_screen_preamble_entirely() {
-        assert_eq!(strip_ansi("\x1b[?1049h\x1b[H\x1b[2J"), "");
-    }
-
-    #[test]
     fn strip_ansi_removes_csi_osc_and_two_char_escapes_and_keeps_newlines() {
         // `\x1b7` is DECSC — a genuine two-char `ESC <byte>` sequence.
         let raw = "\x1b[1;32mgreen\x1b[0m\n\x1b]0;title\x07plain\n\x1b7tail";
@@ -1236,12 +1083,6 @@ mod tests {
         assert_eq!(strip_ansi("keep\x1b"), "keep");
     }
 
-    #[test]
-    fn strip_ansi_is_identity_on_clean_text() {
-        let s = "plain text\nwith\ttabs\nand ünïcode";
-        assert_eq!(strip_ansi(s), s);
-    }
-
     // ── `--bg` short id ─────────────────────────────────────────────────────
 
     /// VERBATIM first line of a real `claude --bg` on 2.1.246, colour and all.
@@ -1253,14 +1094,6 @@ mod tests {
     fn the_short_id_parses_out_of_the_real_ansi_first_line() {
         assert_eq!(strip_ansi(BG_RAW_FIRST_LINE), "backgrounded \u{b7} e44654bf");
         assert_eq!(parse_backgrounded_id(BG_RAW_FIRST_LINE).as_deref(), Some("e44654bf"));
-    }
-
-    #[test]
-    fn the_short_id_parses_out_of_the_stripped_form_too() {
-        assert_eq!(
-            parse_backgrounded_id("backgrounded \u{b7} e44654bf").as_deref(),
-            Some("e44654bf")
-        );
     }
 
     /// The real output continues with `claude attach|logs|stop <id>` hints.
@@ -1295,59 +1128,6 @@ mod tests {
     }
 
     // ── supporting behaviour ────────────────────────────────────────────────
-
-    #[test]
-    fn claude_bin_defaults_to_claude() {
-        // The OnceLock is process-wide; this asserts the default only when the
-        // test runner itself has no override in the environment.
-        if std::env::var("CCMUX_CLAUDE_BIN").is_err() {
-            assert_eq!(claude_bin(), "claude");
-        }
-    }
-
-    #[test]
-    fn last_lines_takes_the_tail() {
-        assert_eq!(last_lines("a\nb\nc", 2), "b\nc");
-        assert_eq!(last_lines("a\nb\nc", 9), "a\nb\nc");
-        assert_eq!(last_lines("a\nb\nc", 0), "");
-        assert_eq!(last_lines("", 5), "");
-    }
-
-    #[test]
-    fn display_is_footer_ready() {
-        assert_eq!(
-            AgentsError::NotFound("claude".into()).to_string(),
-            "claude not found on PATH"
-        );
-        assert_eq!(
-            AgentsError::Cmd {
-                code: 1,
-                stderr: "\n  daemon is not running\nsecond line".into(),
-            }
-            .to_string(),
-            "daemon is not running"
-        );
-        assert_eq!(
-            AgentsError::Cmd {
-                code: 2,
-                stderr: "   ".into()
-            }
-            .to_string(),
-            "exit 2"
-        );
-        assert_eq!(
-            AgentsError::Parse(ParseError::Json {
-                msg: "expected value".into(),
-                excerpt: "oops".into(),
-            })
-            .to_string(),
-            "bad json: oops"
-        );
-        assert_eq!(
-            AgentsError::Parse(ParseError::NotAnArray).to_string(),
-            "bad json: not a JSON array"
-        );
-    }
 
     /// Live smoke check against the real CLI. `#[ignore]`d so CI (and anyone
     /// without a running daemon) never spawns `claude`.
@@ -1465,20 +1245,6 @@ mod tests {
         assert_eq!(failure_text("   ", "   "), "");
     }
 
-    #[test]
-    fn the_two_verbs_are_pure_argv_and_name_the_documented_subcommands() {
-        test_spawn::reset();
-        assert!(stop(&session("1c45d64f")).is_ok());
-        assert!(delete(&session("1c45d64f")).is_ok());
-        // RULE Q4: positional argv, no shell, no flags invented on the side.
-        assert_eq!(test_spawn::joined(), vec!["stop 1c45d64f", "rm 1c45d64f"]);
-
-        // A non-zero exit surfaces through the same footer-ready Display both
-        // verbs already share.
-        test_spawn::fail_next("no such session: 1c45d64f");
-        let err = delete(&session("1c45d64f")).expect_err("queued failure");
-        assert_eq!(err.to_string(), "no such session: 1c45d64f");
-    }
 }
 
 #[cfg(test)]

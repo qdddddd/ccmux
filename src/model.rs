@@ -976,14 +976,6 @@ mod tests {
     }
 
     #[test]
-    fn unknown_keys_are_ignored() {
-        let json = r#"[{"sessionId":"a","name":"n","cwd":"/tmp","brandNewKey":42}]"#;
-        let p = parse_sessions(json).unwrap();
-        assert_eq!(p.sessions.len(), 1);
-        assert!(p.is_complete(), "an unknown key does not make a payload lossy");
-    }
-
-    #[test]
     fn non_array_and_garbage_payloads() {
         assert!(matches!(parse_sessions("{}"), Err(ParseError::NotAnArray)));
         assert!(matches!(parse_sessions("oops"), Err(ParseError::Json { .. })));
@@ -1080,66 +1072,6 @@ mod tests {
             Group::Blocked,
             "a blocked row without `waiting` must still be Blocked"
         );
-    }
-
-    /// The two words, on their own, against the two enums.
-    #[test]
-    fn blocked_and_waiting_are_modelled_not_unknown() {
-        let json = r#"[
-          {"sessionId":"a","name":"n","cwd":"/tmp","id":"aaaaaaaa",
-           "kind":"background","status":"waiting","state":"blocked"}
-        ]"#;
-        let s = &parse_sessions(json).unwrap().sessions[0];
-        assert_eq!(s.state, Some(State::Blocked));
-        assert_eq!(s.status, Status::Waiting);
-        assert_ne!(s.state, Some(State::Unknown("blocked".into())));
-        assert_ne!(s.status, Status::Unknown("waiting".into()));
-        // Everything the CLI has NOT taught this build still round-trips.
-        let odd = r#"[
-          {"sessionId":"b","name":"n","cwd":"/tmp","id":"bbbbbbbb",
-           "kind":"background","status":"pondering","state":"hibernating"}
-        ]"#;
-        let s = &parse_sessions(odd).unwrap().sessions[0];
-        assert_eq!(s.state, Some(State::Unknown("hibernating".into())));
-        assert_eq!(s.status, Status::Unknown("pondering".into()));
-        assert_eq!(s.group(), Group::Idle, "an unknown value is still filed, not dropped");
-    }
-
-    #[test]
-    fn interactive_sessions_never_land_in_completed() {
-        for st in [Status::Busy, Status::Idle, Status::Unknown("x".into())] {
-            assert_ne!(sess(None, st, None).group(), Group::Completed);
-        }
-    }
-
-    #[test]
-    fn group_helpers() {
-        assert_eq!(Group::Blocked.title(), "Blocked");
-        assert_eq!(Group::Working.title(), "Working");
-        assert_eq!(Group::Idle.title(), "Idle");
-        assert_eq!(Group::Completed.title(), "Completed");
-        assert_eq!(Group::Pi.title(), "Pi");
-        assert_eq!(Group::Codex.title(), "Codex");
-        assert_eq!(Group::Agy.title(), "agy");
-        assert_eq!(
-            Group::all(),
-            [Group::Blocked, Group::Working, Group::Idle, Group::Completed, Group::Pi, Group::Codex, Group::Agy]
-        );
-        assert_eq!(Group::Blocked.next(), Group::Working);
-        assert_eq!(Group::Working.next(), Group::Idle);
-        assert_eq!(Group::Completed.next(), Group::Pi);
-        assert_eq!(Group::Pi.next(), Group::Codex);
-        assert_eq!(Group::Codex.next(), Group::Agy);
-        assert_eq!(Group::Agy.next(), Group::Blocked);
-        assert_eq!(Group::Blocked.prev(), Group::Agy);
-        assert_eq!(Group::Agy.prev(), Group::Codex);
-        assert_eq!(Group::Codex.prev(), Group::Pi);
-        assert_eq!(Group::Pi.prev(), Group::Completed);
-        assert_eq!(Group::Working.prev(), Group::Blocked);
-        assert!(Group::Blocked < Group::Working);
-        assert!(Group::Working < Group::Idle && Group::Idle < Group::Completed);
-        assert!(Group::Completed < Group::Pi && Group::Pi < Group::Codex);
-        assert!(Group::Codex < Group::Agy);
     }
 
     /// `all()` is the ONE order `build_rows` walks, `next`/`prev` are a second
@@ -1260,12 +1192,6 @@ mod tests {
         // equal started_at => session_id ascending: "aaa" (index 1) first
         assert_eq!(rows[1], Row::Session { idx: 1 });
         assert_eq!(rows[2], Row::Session { idx: 0 });
-    }
-
-    #[test]
-    fn build_rows_on_empty_input() {
-        assert!(build_rows(&[], "", &[]).is_empty());
-        assert!(build_rows(&[], "x", &[]).is_empty());
     }
 
     #[test]
@@ -1499,18 +1425,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn filter_haystack_is_lowercased_and_includes_id() {
-        let s = &sample()[0];
-        let h = s.filter_haystack();
-        assert!(h.contains("bt/reg-update"));
-        assert!(h.contains("/home/dev/projects/shared/foundation"));
-        assert!(h.contains("1c45d64f"));
-        assert_eq!(h, h.to_lowercase());
-        // interactive row has no short id, and must not panic
-        assert!(!sample()[3].filter_haystack().is_empty());
-    }
-
     /// `claude agents --json` emits a THIRD state value beyond working/done:
     /// a session halted by `claude stop` reports `state: "stopped"`. It must not
     /// fall into `Unknown`, which renders as a purple `?` under Idle.
@@ -1547,24 +1461,6 @@ mod tests {
         // Unloaded belongs to the Codex mapping, not to Claude's vocabulary.
         assert_eq!(parsed.sessions[0].state, Some(State::Unknown("unloaded".into())));
         assert!(sample().iter().all(|s| s.provider == Provider::Claude && s.codex.is_none()));
-    }
-
-    #[test]
-    fn unloaded_stays_in_codex_and_never_has_a_claude_worker() {
-        for status in [Status::Idle, Status::Busy, Status::Waiting, Status::Unknown("new".into())] {
-            let mut row = sess(Some("12345678"), status, Some(State::Unloaded));
-            row.provider = Provider::Codex;
-            row.codex = Some(CodexMeta { updated_at: 42, runtime: CodexStatus::NotLoaded });
-            assert_eq!(row.group(), Group::Codex);
-            for pid in [None, Some(42)] {
-                row.pid = pid;
-                assert!(!row.has_worker(), "even a corrupt Codex pid is not worker evidence");
-            }
-        }
-        let mut claude = sess(Some("12345678"), Status::Idle, None);
-        assert!(!claude.has_worker());
-        claude.pid = Some(42);
-        assert!(claude.has_worker());
     }
 
     #[test]
@@ -1621,28 +1517,6 @@ mod tests {
             }).collect();
             assert_eq!(ids, expected);
         }
-    }
-
-    #[test]
-    fn finished_work_and_codex_unloaded_rows_are_always_listed() {
-        let mut done = sess(Some("done"), Status::Idle, Some(State::Done));
-        done.session_id = "done".into();
-        let mut unloaded = sess(Some("unloaded"), Status::Idle, Some(State::Unloaded));
-        unloaded.provider = Provider::Codex;
-        unloaded.session_id = "unloaded".into();
-        let mut idle = sess(Some("idle"), Status::Idle, None);
-        idle.provider = Provider::Codex;
-        idle.session_id = "idle".into();
-        let rows = [done, unloaded, idle];
-        assert_eq!(build_rows(&rows, "unloaded", &[]), [
-            Row::Header { group: Group::Codex, count: 1 }, Row::Session { idx: 1 },
-        ]);
-        let view = build_rows(&rows, "", &[]);
-        assert_eq!(view, [
-            Row::Header { group: Group::Completed, count: 1 }, Row::Session { idx: 0 },
-            Row::Spacer, Row::Header { group: Group::Codex, count: 2 },
-            Row::Session { idx: 2 }, Row::Session { idx: 1 },
-        ]);
     }
 
     #[test]

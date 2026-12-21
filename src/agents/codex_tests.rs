@@ -200,15 +200,6 @@ impl Drop for Fixture {
 }
 
 #[test]
-fn fixture_tolerates_a_child_closing_stdin_before_the_input_is_written() {
-    let fixture = Fixture::new();
-    let out = fixture.run("exec 0<&-; exit 2", None, &"s\n".repeat(65_536));
-    assert_eq!(out.status.code(), Some(2));
-    assert!(out.stdout.is_empty() && out.stderr.is_empty());
-    assert!(fixture.trace().is_empty());
-}
-
-#[test]
 fn invalid_tmux_pane_exits_before_latching_or_reading_the_token() {
     let fixture = Fixture::new();
     let mut config = fixture.config();

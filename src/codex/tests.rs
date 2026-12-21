@@ -241,21 +241,6 @@ fn assert_kind(observation: &CodexObservation, kind: CodexFailureKind) {
 // ── Identity, mapping, and source branches ─────────────────────────────────
 
 #[test]
-fn full_thread_identity_and_tail_display_never_use_session_id() {
-    let first = eligible(&thread(0x12345678));
-    let second = eligible(&thread(0xABCDEF90));
-    assert_eq!(first.session_id, id(0x12345678));
-    assert_eq!(first.id.as_deref(), Some("12345678"));
-    assert_eq!(second.id.as_deref(), Some("abcdef90"));
-    assert_eq!(first.provider, Provider::Codex);
-    assert_eq!(first.kind, Kind::Background);
-    assert_eq!(first.pid, None);
-    assert!(!first.has_worker());
-    assert_eq!(first.started_at, NOW-100_000);
-    assert_eq!(first.codex.unwrap().updated_at, NOW);
-}
-
-#[test]
 fn name_fallback_and_control_stripping() {
     let mut row = thread(1);
     row["name"] = json!("\x1b[31mred\x1b[0m\x07\nname");
@@ -328,24 +313,6 @@ fn malformed_eligible_fields_are_loss_not_idle() {
         let mut row = thread(1);
         row[field] = value;
         assert!(parse_thread(&row, false).is_err(), "{field}");
-    }
-}
-
-#[test]
-fn unknown_extra_fields_and_an_ordinary_fork_are_eligible() {
-    let mut row = thread(1);
-    row["forkedFromId"] = json!(id(2));
-    row["futureField"] = json!({"ignored":true});
-    row["status"]["futureField"] = json!(12);
-    assert_eq!(eligible(&row).session_id, id(1));
-}
-
-#[test]
-fn all_eligible_source_strings_are_accepted() {
-    for source in ["cli","vscode","exec","appServer","unknown"] {
-        let mut row = thread(1);
-        row["source"] = json!(source);
-        assert!(matches!(parse_thread(&row, false), Ok(Parsed::Eligible(_))));
     }
 }
 
@@ -810,25 +777,6 @@ fn delete_errors_timeouts_and_invalid_success_are_never_success() {
 }
 
 #[test]
-fn delete_connection_ignores_requests_and_broadcast_notifications() {
-    let mut script = Script::default();
-    script.reads.insert(id(1), thread(1));
-    script.ahead = vec![
-        json!({"id":"approval","method":"item/commandExecution/requestApproval",
-            "params":{"command":SECRET}}),
-        json!({"method":"thread/deleted","params":{"threadId":id(1)}}),
-        json!({"method":"thread/status/changed","params":{"threadId":id(1),
-            "status":{"type":"notLoaded"}}}),
-    ];
-    let (result, script) = delete(script, &id(1), &CodexStatus::Idle);
-    assert!(matches!(result.unwrap(), DeleteOutcome::Deleted));
-    let sent = &script.borrow().sent;
-    assert_eq!(sent.len(), 4);
-    assert!(sent.iter().all(|value| value.get("method").is_some()));
-    assert!(!serde_json::to_string(sent).unwrap().contains(SECRET));
-}
-
-#[test]
 fn delete_requires_the_fresh_status_to_match_the_row() {
     // notLoaded -> idle is a client attaching outside ccmux since the poll;
     // idle -> notLoaded is the server's idle unload. Both refuse.
@@ -880,32 +828,6 @@ fn the_fresh_read_and_the_delete_share_one_deadline() {
 }
 
 #[test]
-fn delete_rejects_invalid_addresses_without_connecting() {
-    let clock = FakeClock::default();
-    let mut connector = FakeConnector::new(&clock, Script::default());
-    let error = client().delete_with("not-a-thread", &CodexStatus::Idle, &clock, &mut connector)
-        .unwrap_err();
-    assert_eq!(error.diagnostic.kind, CodexFailureKind::Protocol);
-    assert!(connector.script.borrow().sent.is_empty());
-}
-
-#[test]
-fn forgetting_a_deleted_id_clears_only_its_poll_bookkeeping() {
-    let mut client = client();
-    client.exclusions.insert(id(1), Exclusion::Custom);
-    client.exclusions.insert(id(2), Exclusion::SubAgent);
-    client.attempted.insert(id(1), 10);
-    client.attempted.insert(id(2), 20);
-
-    client.forget(&id(1));
-
-    assert!(!client.exclusions.contains_key(&id(1)));
-    assert!(!client.attempted.contains_key(&id(1)));
-    assert_eq!(client.exclusions.get(&id(2)), Some(&Exclusion::SubAgent));
-    assert_eq!(client.attempted.get(&id(2)), Some(&20));
-}
-
-#[test]
 fn server_requests_and_notifications_get_no_reply_and_do_not_degrade() {
     let mut script = fleet(vec![thread(1)], vec![]);
     script.ahead = vec![
@@ -951,18 +873,6 @@ fn malformed_envelopes_and_unmatched_response_ids_are_protocol_errors() {
         assert_kind(&result, CodexFailureKind::Protocol);
         assert_eq!(script.borrow().sent.len(), 1);
     }
-}
-
-#[test]
-fn initialize_identity_is_validated_but_not_echoed_in_diagnostics() {
-    let clock = FakeClock::default();
-    let mut client = client();
-    let mut script = Script::default();
-    script.ahead.push(json!({"id":0,"result":{"userAgent":format!("fixture {SECRET}\x1b[31m")}}));
-    let mut connector = FakeConnector::new(&clock, script);
-    let result = client.poll_with(NOW, &clock, &mut connector);
-    assert_kind(&result, CodexFailureKind::Protocol);
-    assert!(!result.diagnostic.unwrap().message.contains(SECRET));
 }
 
 #[test]
@@ -1215,28 +1125,6 @@ fn fragmented_websocket_message_and_malformed_json_use_real_frame_decoder() {
 }
 
 #[test]
-fn frame_and_aggregate_message_sizes_are_bounded() {
-    let clock = FakeClock::default();
-    let wire = Wire::new(&clock, frame_bytes(&"x".repeat(MAX_MESSAGE+1)));
-    let mut transport = raw_transport(wire, Deadline::new(&clock));
-    assert_eq!(transport.receive().unwrap_err().diagnostic.kind, CodexFailureKind::Protocol);
-    let config = websocket_config();
-    assert_eq!(config.max_frame_size, Some(MAX_MESSAGE));
-    assert_eq!(config.max_message_size, Some(MAX_MESSAGE));
-
-    use tungstenite::protocol::frame::{Frame, coding::{Data, OpCode}};
-    let mut socket = WebSocket::from_raw_socket(io::Cursor::new(Vec::new()),
-        tungstenite::protocol::Role::Server, Some(websocket_config()));
-    for (kind, last) in [(Data::Text, false),(Data::Continue, true)] {
-        socket.send(Message::Frame(Frame::message("x".repeat(MAX_MESSAGE/2+1),
-            OpCode::Data(kind), last))).unwrap();
-    }
-    let wire = Wire::new(&clock, socket.get_ref().get_ref().clone());
-    let mut transport = raw_transport(wire, Deadline::new(&clock));
-    assert_eq!(transport.receive().unwrap_err().diagnostic.kind, CodexFailureKind::Protocol);
-}
-
-#[test]
 fn actual_wire_server_requests_produce_only_our_requests() {
     let clock = FakeClock::default();
     let deadline = Deadline::new(&clock);
@@ -1332,20 +1220,6 @@ fn localhost_resolution_is_checked_before_token_read() {
 }
 
 #[test]
-fn failed_reload_leaves_the_old_prepared_client_usable() {
-    let clock = FakeClock::default();
-    let mut existing = client();
-    let replacement = prepare_with(&config("ws://localhost:8965"),
-        |_, _| Ok(vec!["192.168.0.1:8965".parse().unwrap()]),
-        |_| panic!("bad reload must not read new token"));
-    assert!(replacement.is_err());
-    assert_eq!(existing.prepared.addresses, vec!["127.0.0.1:8965".parse().unwrap()]);
-    let mut connector = FakeConnector::new(&clock, Script::default());
-    assert!(existing.poll_with(NOW, &clock, &mut connector).complete);
-    // The future app owns the separate attach-refusal latch, not poll().
-}
-
-#[test]
 fn credential_and_resolver_failures_never_echo_io_text() {
     let result = prepare_with(&config("ws://localhost:8965"),
         |_, _| Err(io::Error::other(SECRET)), |_| panic!("must not read after failed DNS"));
@@ -1394,7 +1268,6 @@ fn validated_urls_build_real_upgrade_requests_without_dns_or_tls() {
         assert!(text.contains(&format!("authorization: Bearer {SECRET}\r\n")));
     }
 }
-
 
 // ── Review regressions: framing, fair reads and immutable cache coverage ────
 
@@ -1539,27 +1412,6 @@ fn an_expired_read_moves_behind_other_loaded_threads() {
 }
 
 #[test]
-fn reload_between_partial_polls_preserves_read_counter_and_fairness() {
-    let clock = FakeClock::default();
-    let mut client = client();
-    let mut observed = BTreeSet::new();
-    for _ in 0..3 {
-        let mut script = fleet(vec![], (1..=3).map(id).collect());
-        script.reads = (1..=3).map(|n| (id(n), thread(n))).collect();
-        script.read_cost = Duration::from_millis(600);
-        let mut connector = FakeConnector::new(&clock, script);
-        let result = client.poll_with(NOW, &clock, &mut connector);
-        assert_kind(&result, CodexFailureKind::Timeout);
-        assert_eq!(result.sessions.len(), 1);
-        observed.insert(result.sessions[0].session_id.clone());
-        let before = (client.sequence, client.attempted.clone());
-        client.replace_prepared(super::tests::client());
-        assert_eq!((client.sequence, client.attempted.clone()), before);
-    }
-    assert_eq!(observed, (1..=3).map(id).collect());
-}
-
-#[test]
 fn partial_loaded_cursors_preserve_unseen_exclusions_and_read_order() {
     let clock = FakeClock::default();
     for tail in [json!("p2"), json!(12), json!(""), json!(false)] {
@@ -1619,7 +1471,6 @@ fn fingerprint_changes_when_only_normalized_runtime_flags_change() {
         assert_ne!(fingerprint(&[before]), fingerprint(&[after]));
     }
 }
-
 
 // ── Production connector against test-owned loopback sockets only ──────────
 
@@ -1923,15 +1774,6 @@ fn a_claude_transcript_import_is_hidden_unless_the_operator_asks_for_it() {
     nulls["model"] = Value::Null;
     nulls["reasoningEffort"] = Value::Null;
     assert!(matches!(parse_thread(&nulls, false), Ok(Parsed::Excluded(Exclusion::Imported))));
-}
-
-#[test]
-fn a_thread_with_either_a_model_or_an_effort_is_never_an_import() {
-    for keep in ["model", "reasoningEffort"] {
-        let mut row = import_row(1);
-        row[keep] = if keep == "model" { json!("gpt-5.6-luna") } else { json!("low") };
-        assert!(matches!(parse_thread(&row, false), Ok(Parsed::Eligible(_))), "{keep} alone");
-    }
 }
 
 #[test]

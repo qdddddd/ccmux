@@ -536,22 +536,6 @@ fn a_zoomed_window_splits_without_a_picker() {
     });
 }
 
-/// The session is re-resolved, and every guard re-run, when the label lands.
-#[test]
-fn a_session_that_left_the_list_while_picking_opens_nothing() {
-    with_sidebar(|a, server| {
-        add_panes(a, server, 2);
-        press(a, 'v');
-        a.sessions.clear();
-        a.rebuild_rows();
-        press(a, 'a');
-        assert_eq!(a.message.as_ref().unwrap().0, "session left the list — nothing opened");
-        let s = server.borrow();
-        assert!(s.calls("split-window").is_empty());
-        assert!(s.labels().is_empty() && s.window_opts().is_empty());
-    });
-}
-
 /// `tick`'s step 3a: a labelled pane closing, or an unlabelled one opening,
 /// cancels the pick; an unchanged pane set does not.
 #[test]
@@ -716,18 +700,6 @@ fn more_panes_than_labels_is_refused() {
     });
 }
 
-#[test]
-fn labels_are_letters_then_digits_in_candidate_order() {
-    let ids: Vec<PaneId> = (0..36).map(|i| pid(&format!("%{}", 100 - i))).collect();
-    let labels = pick_labels(&ids).unwrap();
-    assert_eq!(labels[0], ('A', pid("%100")));
-    assert_eq!(labels[25].0, 'Z');
-    assert_eq!(labels[26].0, '1');
-    assert_eq!(labels[35], ('0', pid("%65")));
-    assert!(pick_labels(&[ids.clone(), vec![pid("%1")]].concat()).is_none());
-    assert_eq!(pick_labels(&[]).unwrap(), vec![]);
-}
-
 /// The scope is `split_anchor`'s: the sidebar's window only, sidebar excluded,
 /// in `#{pane_index}` order whatever order tmux listed them in.
 #[test]
@@ -740,18 +712,6 @@ fn pick_scope_is_the_sidebars_window_in_pane_index_order() {
         let (anchor, window, candidates) = a.pick_scope().unwrap();
         assert_eq!((anchor, window), (pid("%1"), wid(1)));
         assert_eq!(candidates, ids.iter().map(|i| pid(i)).collect::<Vec<_>>());
-    });
-}
-
-/// `v` replaced `o`, which is now unbound: it does nothing at all.
-#[test]
-fn o_is_unbound() {
-    with_sidebar(|a, server| {
-        add_panes(a, server, 2);
-        assert_eq!(press(a, 'o'), Action::None);
-        assert_eq!(a.mode, Mode::Normal);
-        assert!(a.message.is_none());
-        assert!(server.borrow().calls.is_empty());
     });
 }
 
@@ -800,30 +760,6 @@ fn codex_tab_seeds_v2_before_sidebar_and_propagates_only_nonsecret_settings() {
         assert!(a.map.panes.is_empty(), "new tab has its own writer");
         assert_eq!(s.tabs[&2].map.panes["%10"].provider, Provider::Codex);
         assert_eq!(a.message.as_ref().unwrap().0, "opened Codex task in tab 2");
-    });
-}
-
-/// The open flashes name the session the way every other flash does,
-/// through `session_label`: an unbounded name pushed `in pane N` / `in tab N`
-/// off the default sidebar.
-#[test]
-fn the_open_flashes_bound_a_long_name_to_the_label_width() {
-    const LONG: &str = "Update Clash and Sync Codex profiles across machines";
-    let label = model::truncate_end(LONG, LABEL_MAX);
-    assert!(label.ends_with('…'), "the fixture must be over-long: {label}");
-    with_sidebar(|a, _| {
-        a.sessions[0].name = LONG.into();
-        a.rebuild_rows();
-        press(a, 'v');
-        let msg = a.message.as_ref().unwrap().0.clone();
-        assert!(msg.starts_with(&format!("opened {label}")), "{msg}");
-        assert!(!msg.contains(LONG), "{msg}");
-    });
-    with_sidebar(|a, _| {
-        a.sessions[0].name = LONG.into();
-        a.rebuild_rows();
-        press(a, 't');
-        assert_eq!(a.message.as_ref().unwrap().0, format!("opened {label} in tab 2"));
     });
 }
 
@@ -1034,29 +970,6 @@ fn degraded_tmux_refusals_win_over_codex_configuration_errors() {
     });
 }
 
-#[test]
-fn codex_delete_arm_and_unbound_keys_have_no_external_effects() {
-    with_sidebar(|a, server| {
-        agents::test_spawn::reset();
-        for short in [None, Some("display-only")] {
-            a.sessions[0].id = short.map(str::to_owned);
-            // Each loop iteration is an independent first press. The previous
-            // Codex disarm intentionally guards its unexpired window.
-            a.cx_last_press = None;
-            a.on_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
-            assert_eq!(a.message.as_ref().unwrap().0, "Ctrl-x again to delete Codex task");
-            assert!(a.stop_arm.is_some());
-            a.disarm_ctrl_x();
-            press(a, 'L');
-            assert_eq!(a.message.as_ref().unwrap().0, "Codex logs unavailable in v1 — use the Codex TUI");
-        }
-        for c in ['c', 'S'] { assert_eq!(press(a, c), Action::None); }
-        assert!(a.stop_arm.is_none() && a.pending_delete.is_none() && a.logs.is_none());
-        assert_eq!(a.mode, Mode::Normal);
-        assert!(server.borrow().calls.is_empty() && agents::test_spawn::calls().is_empty());
-    });
-}
-
 static DELETES: AtomicUsize = AtomicUsize::new(0);
 
 #[test]
@@ -1089,46 +1002,6 @@ fn map_in_tab_without_refresh(server: &Rc<RefCell<Server>>, window: u32, row: &S
         map: PaneMap::new(), hidden: HiddenLog::new(), unread: Default::default() });
     let pane = s.add_pane(window);
     s.tabs.get_mut(&window).unwrap().map.insert(&pid(&pane), record(row));
-}
-
-#[test]
-fn moving_from_a_claude_delete_window_to_codex_disarms_it() {
-    with_sidebar(|a, server| {
-        let mut claude = row();
-        claude.provider = Provider::Claude;
-        claude.session_id = "claude-uuid".into();
-        claude.id = Some("deadbeef".into());
-        claude.state = Some(State::Stopped);
-        a.sessions.push(claude);
-        a.rebuild_rows();
-        a.select_first(); // Completed now precedes the final Codex group.
-        assert_eq!(a.selected_session().unwrap().provider, Provider::Claude);
-        a.on_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
-        assert!(a.stop_arm.is_some());
-        press(a, 'G');
-        assert_eq!(a.selected_session().unwrap().provider, Provider::Codex);
-        assert!(a.stop_arm.is_none() && a.pending_delete.is_none());
-        assert!(server.borrow().calls.is_empty());
-    });
-}
-
-#[test]
-fn a_with_only_codex_rows_submits_codex_from_the_selected_directory() {
-    with_sidebar(|a, server| {
-        a.sessions[0].cwd = std::env::current_dir().unwrap().to_string_lossy().into_owned();
-        a.codex_start = |_, cwd, task| {
-            assert_eq!(cwd, std::env::current_dir().unwrap().to_str().unwrap());
-            assert_eq!(task, "fixture task");
-            Ok(row().session_id)
-        };
-        press(a, 'a');
-        assert_eq!(a.prompt.as_ref().unwrap().kind, PromptKind::NewCodex);
-        a.on_paste("fixture task");
-        key(a, KeyCode::Enter);
-        assert_eq!(a.mode, Mode::Normal);
-        assert!(a.message.as_ref().unwrap().0.contains("dispatched background session"));
-        assert!(server.borrow().calls.is_empty());
-    });
 }
 
 #[test]

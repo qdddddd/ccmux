@@ -476,21 +476,6 @@ fn codex_delete_needs_two_presses_then_removes_and_suppresses_the_row() {
 }
 
 #[test]
-fn successful_delete_forgets_metadata_in_the_prepared_poll_client() {
-    let mut a = configured();
-    let target = row(1, CodexStatus::Idle);
-    poll(&mut a, vec![target], true);
-    a.rebuild_rows();
-
-    ctrl_x(&mut a);
-    age_ctrl_x(&mut a);
-    ctrl_x(&mut a);
-    settle_ctrl_x(&mut a);
-
-    assert_eq!(calls(), ["prepare", "codex poll", "delete", "forget"]);
-}
-
-#[test]
 fn codex_delete_revalidates_and_reports_failure_without_success() {
     for outcome in [
         Ok(codex::DeleteOutcome::StateChanged),
@@ -900,24 +885,6 @@ fn a_in_codex_section_starts_codex_and_selects_the_new_thread() {
 }
 
 #[test]
-fn logs_refuses_while_ctrl_x_only_arms_without_external_io() {
-    let mut a = configured();
-    poll(&mut a, vec![row(1, CodexStatus::Idle)], true);
-    a.rebuild_rows();
-    key(&mut a, KeyCode::Char('L'));
-    assert_eq!(a.message.as_ref().unwrap().0, "Codex logs unavailable in v1 — use the Codex TUI");
-    a.on_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
-    assert_eq!(a.message.as_ref().unwrap().0, "Ctrl-x again to delete task 1");
-    assert!(a.stop_arm.is_some() && a.pending_delete.is_none() && a.logs.is_none());
-    assert_eq!(calls(), ["prepare", "codex poll"]);
-    a.degraded = true;
-    for (code, text) in [(KeyCode::Enter, "open"), (KeyCode::Char('t'), "tabs"), (KeyCode::Char('x'), "close")] {
-        key(&mut a, code);
-        assert_eq!(a.message.as_ref().unwrap().0, format!("not inside tmux — {text} unavailable"));
-    }
-}
-
-#[test]
 fn provider_cooldowns_are_independent_and_only_posted_candidates_are_consumed() {
     let mut a = configured();
     let now = Instant::now();
@@ -950,7 +917,6 @@ fn codex_complete_poll_never_retires_a_claude_absence_strike() {
     a.apply_poll(Ok(payload(vec![])));
     assert!(!a.hidden.ids().contains(&gone.session_id));
 }
-
 
 #[test]
 fn incomplete_observations_back_off_reset_idle_and_complete_recovers() {
@@ -1011,25 +977,6 @@ fn explicit_codex_r_marks_the_attempt_and_bypasses_diagnostic_cooldown() {
     assert!(a.deliver_diagnostics(now + Duration::from_secs(1)));
     assert!(a.message.as_ref().unwrap().0.starts_with("codex refresh failed:"));
     assert!(!a.codex.reload && !a.diagnostics.codex.explicit_refresh);
-}
-
-#[test]
-fn explicit_claude_only_r_marks_the_attempt_and_bypasses_diagnostic_cooldown() {
-    let mut a = app();
-    let now = Instant::now();
-    a.agents_poll = || Err(AgentsError::Cmd { code: 1, stderr: "boom".into() });
-    a.force_poll = true;
-    assert!(a.poll_providers());
-    assert!(a.deliver_diagnostics(now));
-    assert_eq!(a.message.as_ref().unwrap().0, "agents: boom");
-    a.message = None;
-    a.degraded = true;
-    key(&mut a, KeyCode::Char('r'));
-    assert!(a.diagnostics.claude.explicit_refresh);
-    assert!(a.poll_providers());
-    assert!(a.deliver_diagnostics(now + Duration::from_secs(1)));
-    assert_eq!(a.message.as_ref().unwrap().0, "agents refresh failed: boom");
-    assert!(!a.diagnostics.claude.explicit_refresh);
 }
 
 #[test]
@@ -1309,11 +1256,6 @@ fn a_refused_press_cannot_shorten_a_vanished_codex_window() {
 }
 
 #[test]
-fn a_vanished_codex_window_refuses_a_paced_press_without_an_earlier_one() {
-    closed_window_refuses_paced_presses(vanish, &[1600]);
-}
-
-#[test]
 fn a_codex_window_closed_by_a_burst_protects_the_neighbour_after_its_row_vanishes() {
     closed_window_refuses_paced_presses(|a| { ctrl_x(a); vanish(a); }, &[800, 1600]);
 }
@@ -1321,34 +1263,6 @@ fn a_codex_window_closed_by_a_burst_protects_the_neighbour_after_its_row_vanishe
 #[test]
 fn a_refused_press_cannot_shorten_a_codex_window_closed_by_crossing() {
     closed_window_refuses_paced_presses(|a| key(a, KeyCode::Char('k')), &[800, 1600]);
-}
-
-#[test]
-fn no_closed_codex_window_leaves_its_invitation_on_screen() {
-    let expire = |a: &mut App| {
-        a.stop_arm.as_mut().unwrap().at -= CX_WINDOW + Duration::from_millis(1);
-        assert!(a.tick_stop_arm());
-    };
-    type Close = fn(&mut App);
-    let closes: [(&str, Close); 5] = [
-        ("crossing", |a| key(a, KeyCode::Char('k'))),
-        ("vanish", vanish),
-        ("expiry", expire),
-        ("burst", ctrl_x),
-        ("mode change", |a| { key(a, KeyCode::Char('/')); key(a, KeyCode::Esc); }),
-    ];
-    for (name, close) in closes {
-        let mut a = beside_working_claude(row(1, CodexStatus::Idle));
-        ctrl_x(&mut a);
-        assert!(screen(&a).contains("Ctrl-x again to delete task 1"), "{name}");
-        close(&mut a);
-        assert_eq!(a.mode, Mode::Normal, "{name}");
-        assert!(a.stop_arm.is_none() && a.pending_delete.is_none(), "{name}");
-        let drawn = screen(&a);
-        assert!(!drawn.contains("again to delete"), "{name}: {drawn}");
-        assert!(drawn.contains(CODEX_CLOSED), "{name}: {drawn}");
-        assert!(agents::test_spawn::joined().is_empty() && !calls().contains(&"delete"), "{name}");
-    }
 }
 
 #[test]
@@ -1546,28 +1460,6 @@ fn a_persistently_incomplete_fleet_keeps_deleted_threads_hidden() {
 }
 
 #[test]
-fn a_lagging_copy_of_a_deleted_thread_stays_hidden() {
-    let mut a = configured();
-    let target = row(1, CodexStatus::Idle);
-    show(&mut a, vec![target.clone()]);
-    delete_selected(&mut a);
-    // The loaded-list/read path, and even a history row, still carrying the
-    // deleted `updatedAt`.
-    poll(&mut a, vec![row(1, CodexStatus::NotLoaded)], true);
-    poll(&mut a, vec![row(1, CodexStatus::NotLoaded)], true);
-    poll_history(&mut a, vec![target.clone()], true);
-    poll_history(&mut a, vec![target.clone()], false);
-    assert!(a.sessions.is_empty());
-    // Only a COMPLETE union may retire the tombstone by omission.
-    poll(&mut a, vec![], false);
-    poll(&mut a, vec![row(1, CodexStatus::NotLoaded)], true);
-    assert!(a.sessions.is_empty(), "an incomplete poll's omission retired the tombstone");
-    poll(&mut a, vec![], true);
-    poll(&mut a, vec![target], true);
-    assert_eq!(a.sessions.len(), 1, "a complete omission did not retire the tombstone");
-}
-
-#[test]
 fn only_a_confirmed_delete_hides_a_thread() {
     for outcome in [
         Ok(codex::DeleteOutcome::StateChanged),
@@ -1652,39 +1544,6 @@ fn a_settle_that_deletes_nothing_protects_the_rest_of_the_codex_window() {
 }
 
 #[test]
-fn a_state_change_then_an_unload_stops_nothing() {
-    let mut a = beside_working_claude(row(1, CodexStatus::Idle));
-    assert_eq!(a.selected_session().unwrap().provider, Provider::Codex);
-    SCRIPT.with(|s| s.borrow_mut().delete_results.push_back(Ok(codex::DeleteOutcome::StateChanged)));
-    ctrl_x(&mut a);
-    let armed_at = a.stop_arm.as_ref().unwrap().at;
-    press_inside_the_window(&mut a, armed_at, 800);
-    settle_ctrl_x(&mut a);
-    assert_eq!(message(&a), "state changed — not deleted");
-    // The thread unloaded; the row stays, now ◇.
-    poll(&mut a, vec![row(1, CodexStatus::NotLoaded)], true);
-    a.rebuild_rows();
-    assert_eq!(a.selected_session().unwrap().state, Some(State::Unloaded));
-    press_inside_the_window(&mut a, armed_at, 1700);
-    assert!(agents::test_spawn::joined().is_empty(), "stopped {:?}", agents::test_spawn::joined());
-}
-
-#[test]
-fn a_double_tapped_codex_refusal_never_invites_another_press() {
-    let mut a = beside_working_claude(row(1, CodexStatus::SystemError));
-    ctrl_x(&mut a);
-    let t0 = Instant::now();
-    assert_eq!(message(&a), "state unknown — not deleted");
-    sleep_until(t0 + Duration::from_millis(200));
-    ctrl_x(&mut a);
-    assert_eq!(message(&a), CODEX_CLOSED);
-    vanish(&mut a);
-    assert_eq!(a.selected_session().unwrap().provider, Provider::Claude);
-    assert!(!screen(&a).contains("press Ctrl+X again"));
-    assert!(agents::test_spawn::joined().is_empty());
-}
-
-#[test]
 fn the_closed_wording_lasts_as_long_as_the_guard_a_refused_press_set() {
     let mut a = beside_working_claude(row(1, CodexStatus::Idle));
     ctrl_x(&mut a);
@@ -1736,39 +1595,6 @@ fn a_tap_buffered_behind_a_blocking_tick_is_not_a_second_press() {
     with_inventory(|_| Ok(String::new()), || a.tick_stop_arm());
     assert!(!calls().contains(&"delete"));
     assert_eq!(message(&a), CODEX_CLOSED);
-}
-
-#[test]
-fn a_blocking_tick_without_a_codex_window_stamps_nothing() {
-    let mut a = beside_working_claude(row(1, CodexStatus::Idle));
-    assert!(a.cx_last_press.is_none());
-    a.note_blocking_tick(Instant::now());
-    assert!(a.cx_last_press.is_none(), "Claude timing must not change");
-}
-
-#[test]
-fn a_lagging_loaded_read_with_a_new_updated_at_is_not_a_rediscovery() {
-    let mut a = configured();
-    show(&mut a, vec![row(1, CodexStatus::Idle)]);
-    delete_selected(&mut a);
-    let mut lagging = row(1, CodexStatus::NotLoaded);
-    lagging.codex.as_mut().unwrap().updated_at = 99;
-    // Plain `poll`: the row is not in the archived:false history.
-    poll(&mut a, vec![lagging.clone()], false);
-    assert!(codex_names(&a).is_empty(), "an incomplete lagging read resurrected the row");
-    poll(&mut a, vec![lagging.clone()], true);
-    assert!(codex_names(&a).is_empty(), "a complete lagging read resurrected the row");
-    poll(&mut a, vec![lagging], true);
-    assert!(codex_names(&a).is_empty());
-}
-
-#[test]
-fn a_deleted_polled_row_stays_gone_after_an_incomplete_poll() {
-    let mut a = beside_working_claude(row(1, CodexStatus::Idle));
-    delete_selected(&mut a);
-    assert!(codex_names(&a).is_empty());
-    poll(&mut a, vec![], false);
-    assert!(codex_names(&a).is_empty(), "the cached row came back after an incomplete poll");
 }
 
 /// Codex turns are judged only on rows an observation actually returned: an

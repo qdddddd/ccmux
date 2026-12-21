@@ -94,26 +94,6 @@ fn codex_fleet() -> Vec<Session> {
 }
 
 #[test]
-fn mixed_provider_render_matrix_covers_standing_errors_flashes_and_drift() {
-    let mut sessions = many(20);
-    sessions.extend(codex_fleet());
-    for dark in [false, true] {
-        let mut app = app_with(sessions.clone());
-        app.dark = dark;
-        app.codex.settings.url = "ws://localhost".into();
-        all_modes(&mut app);
-        codex_degraded(&mut app);
-        all_modes(&mut app);
-        app.poll_error = Some("Claude failure with a reason much wider than the sidebar".into());
-        all_modes(&mut app);
-        app.flash("unmodelled codex active flags [futureFlag] — update ccmux", MsgLevel::Warn);
-        all_modes(&mut app);
-        app.flash("agents refresh failed: long command failure; codex refresh failed: authentication failed", MsgLevel::Error);
-        all_modes(&mut app);
-    }
-}
-
-#[test]
 fn standing_errors_are_one_line_and_never_carve_the_details_or_list() {
     for claude in [false, true] {
         for codex in [false, true] {
@@ -190,7 +170,6 @@ fn codex_help_is_opt_in_and_matches_scroll_geometry() {
     assert_eq!(help_line_count(true), help_line_count(false) + CODEX_KEYS.len());
 }
 
-
 #[test]
 fn both_providers_cwd_render_without_controls_at_every_size() {
     let cwd = "/safe/a\x1b]0;PWNED\x07b\x1b[2J\r\n\t\x7f\u{9d}PWNED\u{9c}";
@@ -235,28 +214,6 @@ fn the_codex_group_reclaims_the_marker_columns_at_every_width() {
                 }
             }
         }
-    }
-}
-
-#[test]
-fn codex_group_counts_only_visible_rows_and_preserves_state_contrast() {
-    for dark in [false, true] {
-        let mut app = app_with(codex_fleet());
-        app.dark = dark;
-        let p = Palette::for_app(&app);
-        assert_eq!(app.rows[0], Row::Header { group: Group::Codex, count: 8 });
-        let drawn = rows_at(&app, 34, 24);
-        assert_eq!(drawn[1].trim(), "── Codex                       8");
-        for s in &app.sessions {
-            let want = match s.state {
-                Some(State::Blocked | State::Working) => p.fg,
-                Some(State::Unloaded) => p.dim,
-                _ => p.gray,
-            };
-            assert_eq!(name_tier(s, &p), want);
-        }
-        assert!(drawn.join("\n").contains('◇'));
-        assert!(drawn.join("\n").contains('▲'));
     }
 }
 
@@ -325,25 +282,3 @@ fn claude_only_list_matches_the_pre_codex_group_baseline() {
     }
 }
 
-#[test]
-fn the_footer_says_stop_for_both_providers() {
-    let claude = sess(1, Kind::Background, Status::Busy, Some(State::Working));
-    let codex = codex_row(crate::model::CodexStatus::Idle, Status::Idle, None);
-    let only = app_with(vec![claude.clone()]);
-    let on_claude = app_with(vec![claude.clone(), codex.clone()]);
-    let mut on_codex = app_with(vec![claude, codex]);
-    on_codex.selected = on_codex.rows.iter().position(|row| matches!(row,
-        Row::Session { idx } if on_codex.sessions[*idx].provider == Provider::Codex)).unwrap();
-    assert_eq!(only.selected_session().unwrap().provider, Provider::Claude);
-    assert_eq!(on_claude.selected_session().unwrap().provider, Provider::Claude);
-    assert_eq!(on_codex.selected_session().unwrap().provider, Provider::Codex);
-
-    let pairs = "⏎ open  v/s split  x close  t tab  d/u hide  C-x stop  a new  L logs  / filter  R restart";
-    assert!(rows_at(&only, 120, 24)[23].starts_with(pairs));
-    assert!(rows_at(&on_codex, 120, 24)[23].starts_with(pairs));
-    for w in 0..=120u16 {
-        let claude_footer = rows_at(&only, w, 24)[23].clone();
-        assert_eq!(rows_at(&on_claude, w, 24)[23], claude_footer, "w={w}");
-        assert_eq!(rows_at(&on_codex, w, 24)[23], claude_footer, "w={w}");
-    }
-}

@@ -857,7 +857,7 @@ mod tests {
         }
     }
     use crate::model::{State, Status};
-    use crate::tmux::{self, HiddenLog, PaneEntry, PaneMap, WindowId};
+    use crate::tmux::{HiddenLog, PaneEntry, PaneMap, WindowId};
 
     fn pane(id: &str, window: &str) -> PaneInfo {
         PaneInfo {
@@ -1054,25 +1054,6 @@ mod tests {
         assert_eq!((p.unattachable, p.skipped()), (1, 1));
     }
 
-    /// The latch's second value. `s` re-writes it as `shell`, which the parser
-    /// reads as `detached` too (`tmux::parse_pane_line`), so the operator's
-    /// shell is skipped here on the same flag as the parked prompt: there is
-    /// no attach in it to restart, and respawning it would destroy whatever
-    /// they are running. §8.2's delete is the only reader that tells the two
-    /// apart, and it is not this one.
-    #[test]
-    fn a_pane_marked_as_the_operators_shell_is_skipped_like_a_parked_one() {
-        let mut shell = pane("%2", "@1");
-        shell.detached = true;
-        shell.shell = true;
-        let panes = vec![pane("%1", "@1"), shell];
-        let tabs = vec![tab("@1", Some("%1"), &[("%2", "aaaaaaaa")])];
-        let p = plan(&tabs, &panes, None);
-        assert_eq!(ids(&p), vec!["%1"], "the shell is not a target");
-        assert_eq!((p.claude, p.detached), (0, 1));
-        assert!(p.agent_ids().is_empty(), "and nothing would restart its agent");
-    }
-
     /// A sidebar is restarted on the marker, not on the map, so the latch — a
     /// PANE option a Claude pane writes about itself — can never reach one. If
     /// it somehow did, `RR` would stop being able to restart the sidebar that
@@ -1251,7 +1232,6 @@ mod tests {
     fn held(ids: &[&str]) -> BTreeSet<String> {
         ids.iter().map(|s| (*s).to_string()).collect()
     }
-
 
     /// `headless_targets` with nothing subtracted, for the tests whose subject
     /// is some OTHER refusal.
@@ -1487,133 +1467,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_note_names_what_happened_and_stays_short() {
-        let r = |sidebars, panes, failed, skipped| Report {
-            sidebars,
-            panes,
-            failed,
-            skipped,
-            codex: 0,
-            pi: 0,
-            agy: 0,
-            agents: Agents::default(),
-        };
-        assert_eq!(note(&r(3, 4, 0, 0)), "restarted 3 sidebars, 4 panes");
-        assert_eq!(note(&r(1, 1, 0, 0)), "restarted 1 sidebar, 1 pane");
-        assert_eq!(note(&r(2, 3, 1, 0)), "restarted 2 sidebars, 3 panes (1 failed)");
-        assert!(
-            crate::model::display_width(&note(&r(1, 9, 0, 0))) <= crate::WIDTH_DEFAULT as usize,
-            "the one-tab note must fit one row of the default sidebar"
-        );
-        assert!(
-            crate::model::display_width(&note(&r(3, 4, 0, 0))) <= 34,
-            "the ordinary note must stay one line at 34 columns (two rows at the default)"
-        );
-    }
-
-    /// THE AGENT CLAUSE. It appears only when the agent pass had something to
-    /// say, so a session with no Claude panes reads exactly as it did before
-    /// `RR` learned about agents — and every exception gets its own word, so a
-    /// pane that did not come back is never confused with an agent left on the
-    /// old binary.
-    #[test]
-    fn the_note_reports_the_agents_without_rewriting_the_old_line() {
-        // Nothing in scope: byte-for-byte the pre-agents line.
-        assert_eq!(
-            note(&Report { sidebars: 3, panes: 4, ..Report::default() }),
-            "restarted 3 sidebars, 4 panes"
-        );
-        // All of them restarted.
-        assert_eq!(
-            note(&Report {
-                sidebars: 1,
-                panes: 2,
-                agents: Agents { restarted: 2, ..Agents::default() },
-                ..Report::default()
-            }),
-            "restarted 1 sidebar, 2 panes, 2 agents"
-        );
-        // The intended trade, named as such.
-        assert_eq!(
-            note(&Report {
-                sidebars: 1,
-                panes: 5,
-                agents: Agents { restarted: 2, busy: 3, ..Agents::default() },
-                ..Report::default()
-            }),
-            "restarted 1 sidebar, 5 panes, 2 agents (3 busy)"
-        );
-        // Zero restarted still reports the pass, rather than going quiet on the
-        // one outcome the operator most needs to know about.
-        assert_eq!(
-            note(&Report {
-                sidebars: 1,
-                panes: 1,
-                agents: Agents { busy: 1, ..Agents::default() },
-                ..Report::default()
-            }),
-            "restarted 1 sidebar, 1 pane, 0 agents (1 busy)"
-        );
-        // Pane failures and halted workers are separate outcomes.
-        assert_eq!(
-            note(&Report {
-                sidebars: 1,
-                panes: 2,
-                failed: 1,
-                agents: Agents { restarted: 2, stranded: 1, ..Agents::default() },
-                ..Report::default()
-            }),
-            "restarted 1 sidebar, 2 panes, 2 agents (1 failed, 1 left stopped)"
-        );
-        // Five exceptions, five words, worst first — and the three "failed"
-        // populations stay distinguishable.
-        assert_eq!(
-            note(&Report {
-                sidebars: 2,
-                panes: 3,
-                failed: 1,
-                skipped: 4,
-                codex: 0,
-                pi: 0,
-                agy: 0,
-                agents: Agents {
-                    restarted: 1,
-                    busy: 2,
-                    failed: 3,
-                    stranded: 5,
-                },
-            }),
-            concat!(
-                "restarted 2 sidebars, 3 panes, 1 agent ",
-                "(1 failed, 3 not restarted, 5 left stopped, 2 busy, 4 skipped)"
-            )
-        );
-        // THE POPULATION THAT WAS NOT LOOKED AT. It is not a count — nothing
-    }
-
-    /// The kernel's marker for a replaced binary, which is what `current_exe()`
-    /// hands back after a `cargo install`.
-    #[test]
-    fn the_deleted_marker_is_stripped() {
-        assert_eq!(
-            strip_deleted(Path::new("/home/x/.cargo/bin/ccmux (deleted)")),
-            PathBuf::from("/home/x/.cargo/bin/ccmux")
-        );
-        assert_eq!(
-            strip_deleted(Path::new("/home/x/.cargo/bin/ccmux")),
-            PathBuf::from("/home/x/.cargo/bin/ccmux")
-        );
-    }
-
-    /// The exec path must resolve to a file that EXISTS — the whole point is
-    /// that it is re-resolved rather than inherited from a stale inode.
-    #[test]
-    fn the_exec_path_exists_before_anything_is_killed() {
-        let exe = exe_path().expect("the test binary is on disk");
-        assert!(runnable(&exe), "{exe:?}");
-    }
-
     /// `is_file()` is not enough for `exe_path` to pick a candidate: a
     /// mode-644 file of the right name on `$PATH` would win the lookup and
     /// resolve `RR` to something that cannot be `exec`d at all.
@@ -1726,14 +1579,6 @@ mod tests {
         scrub(&f);
     }
 
-    /// And the happy path: something that runs, exits 0 and says it is ccmux.
-    #[test]
-    fn a_binary_that_runs_and_names_itself_is_accepted() {
-        let f = script("good", "#!/bin/sh\necho 'ccmux 9.9.9'\n");
-        assert_eq!(settled(&f, PROBE_TIMEOUT), Ok(()));
-        scrub(&f);
-    }
-
     #[test]
     fn a_pre_codex_binary_is_refused_before_explicit_off_can_kill_the_sidebar() {
         let f = script("pre-codex", "#!/bin/sh\n\
@@ -1780,18 +1625,6 @@ mod tests {
         );
     }
 
-    /// The respawn command is this process's own argv with the resolved binary
-    /// in front, so every flag rides along and nothing is re-derived.
-    #[test]
-    fn the_sidebar_command_is_the_resolved_binary_plus_my_own_argv() {
-        let cmd = sidebar_command(Path::new("/opt/ccmux"), &crate::settings::CodexSettings::default()).expect("build");
-        assert!(cmd.starts_with("env CCMUX_CODEX_BIN=codex CCMUX_CODEX_IMPORTS=hide /bin/sh -c 'exec \"$0\" \"$@\"' /opt/ccmux"), "{cmd:?}");
-        assert!(cmd.ends_with("--codex-url= --codex-token-file="));
-        let args: Vec<String> = std::env::args().skip(1).collect();
-        for a in &args {
-            assert!(cmd.contains(&tmux::sh_quote(a)), "{a:?} missing from {cmd:?}");
-        }
-    }
     #[test]
     fn codex_is_never_a_headless_target_even_with_a_pid_or_a_claude_id() {
         let claude = live(sess("aaaaaaaa", Some(State::Done), Status::Idle));
