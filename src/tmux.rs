@@ -1032,22 +1032,45 @@ pub fn split_left_of(
     parse_pane_id_output(&out)
 }
 
-/// `tmux new-window -d -t '=<session>:' -n cc -P -F … -- <first_cmd>` — the one
-/// new mutating command tabs add. Returns (window id, window index, pane id).
+/// `tmux new-window -a -d -t '=<session>:[<window_index>]' -n cc -P -F … -- <first_cmd>`
+/// — inserts a new tab immediately after `after`'s window (shifting windows at
+/// or above that index up by one) and returns `(window_id, window_index, pane_id)`.
+/// With `after: None`, targets `=<session>:` with `-a`, inserting after the
+/// session's current window.
 ///
-/// BLAST RADIUS: there is NO parameter through which a window target can be
-/// passed. The target is built by `session_target` alone, which is tmux's
-/// exact-match form, so this call is structurally incapable of naming a window
-/// or a session that is not ccmux's own. `new-window` also refuses a pane
-/// target outright, so no other target form is even available here.
+/// BLAST RADIUS: the session prefix comes from `session_target` alone and any
+/// window suffix is a `u32` `window_index` resolved from
+/// `list_panes_in_session(session)` (the same R2 gate as `assert_in_session`),
+/// never a `WindowId` or caller-supplied string. `new-window` refuses a pane
+/// target outright, so `=<session>:<index>` is the exact-match form scoped to
+/// ccmux's own session.
 ///
 /// `-d` keeps the client where it is; `t` moves it afterwards through the
 /// already-gated `select_pane`.
-pub fn new_tab(session: &str, first_cmd: &str) -> Result<(WindowId, u32, PaneId), TmuxError> {
+pub fn new_tab(
+    session: &str,
+    after: Option<&PaneId>,
+    first_cmd: &str,
+) -> Result<(WindowId, u32, PaneId), TmuxError> {
     require_shell_cmd(first_cmd)?;
-    let target = session_target(session)?;
+    let base = session_target(session)?;
+    let target = match after {
+        Some(pane) => {
+            let panes = list_panes_in_session(session)?;
+            let idx = panes
+                .iter()
+                .find(|p| &p.id == pane)
+                .map(|p| p.window_index)
+                .ok_or_else(|| {
+                    TmuxError::BadTarget(format!("pane {pane} is not in tmux session {session:?}"))
+                })?;
+            format!("{base}{idx}")
+        }
+        None => base,
+    };
     let out = tmux(&[
         "new-window",
+        "-a",
         "-d",
         "-t",
         &target,
@@ -4092,8 +4115,9 @@ mod tests {
         resize_pane_width(sess, &sidebar, 34).expect("resize_pane_width");
 
         // TABS: a second window, its own sidebar, its own option namespace
-        let (w2, idx2, claude) = new_tab(sess, &sidebar_cmd).expect("new_tab");
-        assert!(idx2 >= 2, "a tab is appended, never renumbering the first");
+        let idx1 = list_tabs(sess).expect("tabs before").0[0].index;
+        let (w2, idx2, claude) = new_tab(sess, Some(&sidebar), &sidebar_cmd).expect("new_tab");
+        assert_eq!(idx2, idx1 + 1, "a tab opens right after the caller's window");
         let mut seed = PaneMap::new();
         seed.insert(&claude, PaneEntry {
             provider: Provider::Claude,
@@ -4105,6 +4129,21 @@ mod tests {
         write_tab_map_uncached(sess, &claude, &seed).expect("seed the new tab map");
         let bar2 = split_left_of(sess, &claude, &sidebar_cmd).expect("tab sidebar");
         set_tab_sidebar(sess, &bar2).expect("mark tab 2");
+
+        // Inserting after the first window places the new tab at idx1 + 1 and
+        // shifts the previous tab up by one while preserving its window id and map.
+        let (w_mid, idx_mid, mid_pane) =
+            new_tab(sess, Some(&sidebar), &sidebar_cmd).expect("insert after tab 1");
+        assert_eq!(idx_mid, idx1 + 1);
+        let (tabs, _) = list_tabs(sess).expect("relist tabs after insert");
+        assert_eq!(tabs.len(), 3);
+        let t_mid = tabs.iter().find(|t| t.window == w_mid).expect("inserted tab present");
+        assert_eq!(t_mid.index, idx1 + 1);
+        let t2 = tabs.iter().find(|t| t.window == w2).expect("shifted tab present");
+        assert_eq!(t2.index, idx2 + 1, "previous tab shifts up by one");
+        assert_eq!(t2.sidebar.as_ref(), Some(&bar2));
+        assert_eq!(t2.map, seed, "shifted tab keeps its map and sidebar");
+        kill_pane(sess, &mid_pane).expect("close inserted tab");
 
         let (tabs, _) = list_tabs(sess).expect("relist tabs");
         assert_eq!(tabs.len(), 2);

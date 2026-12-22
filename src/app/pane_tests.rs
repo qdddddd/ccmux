@@ -126,7 +126,7 @@ impl Server {
                 Ok(self.panes.iter().map(|p| format!(
                     "{}\t{}\t{}\t0\t{}\t40\t0\t{}\t@{}\t1\t1\t1\t{}\t{}\t{}\t{}\t\t\t{}",
                     p.id, p.index, if p.index == 1 { 0 } else { 35 }, if p.index == 1 { 34 } else { 60 },
-                    p.window, p.window, u8::from(self.zoomed), p.latch, p.jump, p.pi_session, p.agy)).collect::<Vec<_>>().join("\n"))
+                    self.tabs[&p.window].index, p.window, u8::from(self.zoomed), p.latch, p.jump, p.pi_session, p.agy)).collect::<Vec<_>>().join("\n"))
             }
             "list-windows" => {
                 assert_eq!(target(), format!("={}:", self.session));
@@ -144,12 +144,35 @@ impl Server {
                 Ok(self.add_pane(window))
             }
             "new-window" => {
-                assert_eq!(target(), format!("={}:", self.session));
+                let prefix = format!("={}:", self.session);
+                let suffix = target().strip_prefix(&prefix).unwrap_or_else(|| {
+                    panic!("unexpected new-window target {}", target())
+                });
+                let after = if suffix.is_empty() {
+                    self.tabs.values().map(|t| t.index).max().unwrap()
+                } else {
+                    suffix.parse::<u32>().unwrap()
+                };
+                let index = if args.contains(&"-a".to_string()) {
+                    let insert_at = after + 1;
+                    let mut shift = insert_at;
+                    while self.tabs.values().any(|t| t.index == shift) {
+                        shift += 1;
+                    }
+                    for tab in self.tabs.values_mut() {
+                        if tab.index >= insert_at && tab.index < shift {
+                            tab.index += 1;
+                        }
+                    }
+                    insert_at
+                } else {
+                    self.tabs.values().map(|t| t.index).max().unwrap() + 1
+                };
                 let window = self.tabs.keys().max().copied().unwrap() + 1;
-                self.tabs.insert(window, TabInfo { window: wid(window), index: window, sidebar: None,
+                self.tabs.insert(window, TabInfo { window: wid(window), index, sidebar: None,
                     map: PaneMap::new(), hidden: HiddenLog::new(), unread: Default::default() });
                 let pane = self.add_pane(window);
-                Ok(format!("@{window}\t{window}\t{pane}"))
+                Ok(format!("@{window}\t{index}\t{pane}"))
             }
             "set-option" => {
                 let window = self.panes.iter().find(|p| p.id == target()).unwrap().window;
@@ -760,6 +783,46 @@ fn codex_tab_seeds_v2_before_sidebar_and_propagates_only_nonsecret_settings() {
         assert!(a.map.panes.is_empty(), "new tab has its own writer");
         assert_eq!(s.tabs[&2].map.panes["%10"].provider, Provider::Codex);
         assert_eq!(a.message.as_ref().unwrap().0, "opened Codex task in tab 2");
+    });
+}
+
+#[test]
+fn t_inserts_next_tab_after_focused_window_and_shifts_following_tabs() {
+    with_sidebar(|a, server| {
+        let mut focus_pane = None;
+        {
+            let mut s = server.borrow_mut();
+            for win in 2..=5 {
+                let sb = s.add_pane(win);
+                s.tabs.insert(win, TabInfo {
+                    window: wid(win), index: win, sidebar: Some(pid(&sb)),
+                    map: PaneMap::new(), hidden: HiddenLog::new(), unread: Default::default(),
+                });
+                if win == 3 {
+                    focus_pane = Some(pid(&sb));
+                }
+            }
+        }
+        a.own_pane = focus_pane;
+        a.refresh_panes();
+        server.borrow_mut().calls.clear();
+
+        press(a, 't');
+
+        let s = server.borrow();
+        let new_call = s.calls("new-window")[0];
+        assert!(new_call.contains(&"-a".to_string()));
+        let target = new_call.windows(2).find(|w| w[0] == "-t").unwrap()[1].as_str();
+        assert_eq!(target, format!("={}:3", s.session));
+        // Windows 1..=3 stay put; new window @6 lands at 4; previous 4 and 5 shift to 5 and 6.
+        assert_eq!(s.tabs[&1].index, 1);
+        assert_eq!(s.tabs[&2].index, 2);
+        assert_eq!(s.tabs[&3].index, 3);
+        assert_eq!(s.tabs[&6].index, 4);
+        assert_eq!(s.tabs[&4].index, 5);
+        assert_eq!(s.tabs[&5].index, 6);
+        assert_eq!(a.message.as_ref().unwrap().0, "opened Codex task in tab 4");
+        assert_eq!(a.open[ID].window_index, Some(4));
     });
 }
 

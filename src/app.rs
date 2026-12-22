@@ -2244,7 +2244,8 @@ impl App {
                 return;
             }
         };
-        let (_, index, claude) = match tmux::new_tab(&self.tmux_session, &attach) {
+        let after = self.own_pane.as_ref().or(self.sidebar_pane.as_ref());
+        let (_, index, claude) = match tmux::new_tab(&self.tmux_session, after, &attach) {
             Ok(t) => t,
             Err(e) => {
                 self.flash(format!("new tab failed: {}", tmux_msg(&e)), MsgLevel::Error);

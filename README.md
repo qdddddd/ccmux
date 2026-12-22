@@ -225,7 +225,7 @@ Stop and delete behavior depends on the selected provider.
 | `Ctrl-j` / `Ctrl-k` | Next / previous unread (green) row, wrapping |
 | `Enter` | Jump to the session's pane, or open it in a vertical split |
 | `v` / `s` | Open in a side-by-side / stacked split. With two or more panes beside the sidebar, pick which one to split |
-| `t` | Open in a new tab |
+| `t` | Open in a new tab after the current one |
 | `x` | Close the session's pane. Claude and Codex work stays on the server |
 | `Ctrl-x` | Claude/Codex: stop or offer deletion. Pi: offer file deletion. agy: offer conversation deletion. Press again within 2 s to confirm |
 | `a` | Start a session for the selected provider |
@@ -362,7 +362,7 @@ typing on the desktop again brings the wide layout back.
 
 ## Tabs
 
-`t` opens a session in a new tmux window with its own sidebar. Once a second tab
+`t` opens a session in a new tmux window right after the current one, with its own sidebar. Once a second tab
 exists, the header shows which tab you are in and the list shows where each
 session is open. `Enter` and `x` work across tabs.
 
