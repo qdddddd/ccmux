@@ -33,12 +33,12 @@
 //! restarted (`headless_targets`, pure), WHICH file to exec (`exe_path`),
 //! and whether that file actually RUNS (`probe`).
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::model::{Group, Kind, Provider, Session, State};
-use crate::tmux::{PaneEntry, PaneId, PaneInfo, TabInfo};
+use crate::tmux::{PaneEntry, PaneId, PaneInfo, TabInfo, WindowId};
 
 /// The env var that tells a fresh sidebar it is the second half of an `RR`, and
 /// so must finish the job by respawning everything this image could not.
@@ -435,6 +435,107 @@ pub fn plan(tabs: &[TabInfo], panes: &[PaneInfo], me: Option<&PaneId>) -> Plan {
         }
     }
     out
+}
+
+/// Respawn targets for one non-Claude session (`R` on a Pi, Codex, or agy row).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SessionPanes {
+    /// Live managed panes to respawn, in deterministic tab/map order. All
+    /// active (`!detached`) panes when any exist; otherwise at most one parked
+    /// (`detached && !shell`) pane so an exited TUI sitting on ccmux's resume
+    /// prompt can be revived in place without launching duplicate processes.
+    pub targets: Vec<PaneId>,
+    /// True when `targets` are active (`!detached`) panes rather than a parked
+    /// fallback.
+    pub active: bool,
+    /// True when the session had a live mapped pane running the operator's
+    /// shell (`PaneInfo::shell`), which is never respawned.
+    pub shell: bool,
+    /// True when a provider conflict blocked matching `session_id`.
+    pub conflict: bool,
+}
+
+/// Pure ownership rule for single-session `R` on a non-Claude session.
+///
+/// Mirrors `plan`: every pane must be live, mapped to `(provider, session_id)`
+/// without a provider conflict, never `me` or any window's sidebar, and never
+/// an operator shell (`PaneInfo::shell`).
+pub fn session_panes(
+    tabs: &[TabInfo],
+    panes: &[PaneInfo],
+    me: Option<&PaneId>,
+    provider: Provider,
+    session_id: &str,
+) -> SessionPanes {
+    let live: HashMap<&PaneId, &PaneInfo> = panes.iter().map(|p| (&p.id, p)).collect();
+    let mut sidebars: HashSet<&PaneId> = HashSet::new();
+    if let Some(me) = me {
+        sidebars.insert(me);
+    }
+    for tab in tabs {
+        if let Some(sb) = tab.sidebar.as_ref()
+            && live.get(sb).is_some_and(|info| info.window_id == tab.window)
+        {
+            sidebars.insert(sb);
+        }
+    }
+
+    let mut pane_providers: HashMap<PaneId, Provider> = HashMap::new();
+    let mut conflicted_panes: HashSet<PaneId> = HashSet::new();
+    for (raw, entry) in tabs.iter().flat_map(|t| &t.map.panes) {
+        if entry.session_id == session_id && entry.provider != provider {
+            return SessionPanes { conflict: true, ..SessionPanes::default() };
+        }
+        if let Some(pane) = PaneId::parse(raw)
+            && let Some(prev) = pane_providers.insert(pane.clone(), entry.provider)
+            && prev != entry.provider
+        {
+            conflicted_panes.insert(pane);
+        }
+    }
+
+    let mut active = Vec::new();
+    let mut parked: Vec<(WindowId, PaneId)> = Vec::new();
+    let mut seen: HashSet<PaneId> = HashSet::new();
+    let mut shell = false;
+
+    for tab in tabs {
+        for (raw, entry) in &tab.map.panes {
+            if entry.provider != provider || entry.session_id != session_id {
+                continue;
+            }
+            let Some(pane) = PaneId::parse(raw) else {
+                continue;
+            };
+            let Some(info) = live.get(&pane) else {
+                continue;
+            };
+            if sidebars.contains(&pane) || conflicted_panes.contains(&pane) || !seen.insert(pane.clone()) {
+                continue;
+            }
+            if info.shell {
+                shell = true;
+            } else if !info.detached {
+                active.push(pane);
+            } else {
+                parked.push((info.window_id.clone(), pane));
+            }
+        }
+    }
+
+    if !active.is_empty() {
+        return SessionPanes { targets: active, active: true, shell, conflict: false };
+    }
+    if !parked.is_empty() {
+        let my_window = me.and_then(|id| live.get(id)).map(|info| &info.window_id);
+        let chosen = my_window
+            .and_then(|win| parked.iter().find(|(w, _)| w == win))
+            .unwrap_or(&parked[0])
+            .1
+            .clone();
+        return SessionPanes { targets: vec![chosen], active: false, shell, conflict: false };
+    }
+    SessionPanes { targets: Vec::new(), active: false, shell, conflict: false }
 }
 
 /// WHAT THE AGENT PASS DID, counted by the image that did it.
@@ -1695,6 +1796,76 @@ mod tests {
         let p = plan(&[t], &[pane("%2", "@1")], None);
         assert!(p.targets.is_empty());
         assert_eq!(p.codex, 1);
+    }
+
+    #[test]
+    fn session_panes_prefers_active_falls_back_to_current_window_parked_and_skips_shells_sidebars_and_conflicts() {
+        let pi_path = "/tmp/sessions/one.jsonl";
+        let entry = |provider: Provider, session_id: &str| PaneEntry {
+            provider,
+            session_id: session_id.into(),
+            short_id: String::new(),
+            name: "s".into(),
+            opened_at: 0,
+        };
+        let p = |id: &str| PaneId::parse(id).unwrap();
+
+        // Active + parked + shell + sidebar + dead + duplicate across two tabs:
+        // only the unique active pane is returned.
+        let mut t1 = tab("@1", Some("%1"), &[]);
+        t1.map.insert(&p("%1"), entry(Provider::Pi, pi_path)); // sidebar
+        t1.map.insert(&p("%2"), entry(Provider::Pi, pi_path)); // active
+        t1.map.insert(&p("%3"), entry(Provider::Pi, pi_path)); // parked
+        t1.map.insert(&p("%4"), entry(Provider::Pi, pi_path)); // shell
+        t1.map.insert(&p("%99"), entry(Provider::Pi, pi_path)); // dead
+        let mut t2 = tab("@2", Some("%5"), &[]);
+        t2.map.insert(&p("%2"), entry(Provider::Pi, pi_path)); // duplicate of %2
+        t2.map.insert(&p("%6"), entry(Provider::Pi, pi_path)); // parked in tab 2
+
+        let parked3 = PaneInfo { detached: true, ..pane("%3", "@1") };
+        let shell4 = PaneInfo { detached: true, shell: true, ..pane("%4", "@1") };
+        let parked6 = PaneInfo { detached: true, ..pane("%6", "@2") };
+        let panes = vec![
+            pane("%1", "@1"),
+            pane("%2", "@1"),
+            parked3.clone(),
+            shell4.clone(),
+            pane("%5", "@2"),
+            parked6.clone(),
+            pane("%7", "@1"), // unmanaged
+        ];
+
+        let got = session_panes(&[t1.clone(), t2.clone()], &panes, Some(&p("%1")), Provider::Pi, pi_path);
+        assert_eq!(got.targets, vec![p("%2")]);
+        assert!(got.active);
+        assert!(got.shell);
+        assert!(!got.conflict);
+
+        // No active pane: falls back to the parked pane in `me`'s window (%3 over %6).
+        let no_active = vec![pane("%1", "@1"), parked3, shell4.clone(), pane("%5", "@2"), parked6];
+        let got = session_panes(&[t2.clone(), t1.clone()], &no_active, Some(&p("%1")), Provider::Pi, pi_path);
+        assert_eq!(got.targets, vec![p("%3")]);
+        assert!(!got.active);
+        assert!(got.shell);
+
+        // Only a shell pane: never targeted, reports `shell = true`.
+        let only_shell = vec![pane("%1", "@1"), shell4];
+        let got = session_panes(&[t1.clone()], &only_shell, Some(&p("%1")), Provider::Pi, pi_path);
+        assert!(got.targets.is_empty());
+        assert!(got.shell);
+
+        // Provider conflict on `session_id`: refused with empty targets.
+        let mut conflict_tab = tab("@3", Some("%8"), &[]);
+        conflict_tab.map.insert(&p("%9"), entry(Provider::Claude, pi_path));
+        let got = session_panes(
+            &[t1, conflict_tab],
+            &[pane("%1", "@1"), pane("%2", "@1"), pane("%8", "@3"), pane("%9", "@3")],
+            Some(&p("%1")),
+            Provider::Pi,
+            pi_path,
+        );
+        assert!(got.conflict);
+        assert!(got.targets.is_empty());
     }
 
 }

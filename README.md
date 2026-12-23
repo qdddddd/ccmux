@@ -234,7 +234,7 @@ Stop and delete behavior depends on the selected provider.
 | `/` | Filter by name, cwd or short id |
 | `r` | Refresh, and re-assert the layout |
 | `w` | Toggle full width: widen the sidebar to fit the longest name, again to restore |
-| `R` | Respawn the selected Claude session, even if it is busy |
+| `R` | Respawn the selected session (Claude worker + panes, or Pi/Codex/agy pane), even if busy |
 | `RR` | Restart ccmux and idle agents after an upgrade (press twice within 500 ms) |
 | `?` | Help |
 | `q` | Quit the sidebar. Sessions and panes are untouched |
@@ -404,11 +404,14 @@ After `cargo install` or a `claude` upgrade, the running processes still use
 the old binaries. Press `R` twice within 500 ms to restart them in place.
 Windows, panes and layout stay as they are.
 
-Press `R` once to respawn only the selected Claude background session,
-whatever its state: a working or blocked turn is interrupted, and a stopped
-session starts. ccmux waits 500 ms for a second `R` before acting. Another key cancels the
-pending restart. Only that session's managed panes reconnect. The sidebar
-keeps running. `RR` also works with no Claude row selected.
+Press `R` once to respawn only the selected session, whatever its state.
+ccmux waits 500 ms for a second `R` before acting; another key cancels the
+pending restart. On a Claude background row, `claude respawn` runs (a working
+or blocked turn is interrupted, and a stopped session starts) and that
+session's managed panes reconnect. On a Pi, Codex or agy row, ccmux respawns
+its managed pane in place (`respawn-pane -k`), reviving a parked pane if none
+is active and leaving login shells untouched; for Codex, server work stays on
+the server. Sidebars keep running. `RR` also works with no row selected.
 
 | Target | What `RR` does |
 |---|---|

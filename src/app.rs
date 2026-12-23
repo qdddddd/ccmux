@@ -3418,10 +3418,14 @@ impl App {
         let Some((_, row)) = self.restart_press.take_if(|(until, _)| now >= *until) else {
             return false;
         };
-        let Some(row) = row.filter(|s| s.provider == Provider::Claude && s.kind == model::Kind::Background) else {
-            self.flash("select a Claude background session", MsgLevel::Warn);
+        let Some(row) = row else {
+            self.flash("select a session", MsgLevel::Warn);
             return true;
         };
+        if row.provider == Provider::Claude && row.kind != model::Kind::Background {
+            self.flash("select a Claude background session", MsgLevel::Warn);
+            return true;
+        }
         if self.degraded {
             self.flash("not inside tmux — restart unavailable", MsgLevel::Warn);
             return true;
@@ -3431,17 +3435,24 @@ impl App {
         true
     }
 
-    /// The single-session restart: one `claude respawn` on the row captured
-    /// at the first press, then only that session's managed panes reattach.
-    /// FORCED: no state gate, because the operator named this one session. A
-    /// working or blocked turn is interrupted and a stopped session starts.
-    /// The fresh pane read stays, since the reattach needs it. No sidebar
-    /// restarts.
+    /// The single-session restart on the row captured at the first `R` press.
+    /// FORCED: no state gate, because the operator named this one session.
+    /// Claude runs `claude respawn` and reattaches its managed panes; Pi,
+    /// Codex and agy respawn their managed pane(s) in place. Sidebars keep
+    /// running.
     fn restart_selected(&mut self, row: &Session) {
         if !self.panes_fresh || !self.tabs_fresh {
             self.flash("cannot read panes — not restarting", MsgLevel::Warn);
             return;
         }
+        if row.provider == Provider::Claude {
+            self.restart_selected_claude(row);
+        } else {
+            self.restart_selected_pane_session(row);
+        }
+    }
+
+    fn restart_selected_claude(&mut self, row: &Session) {
         let Some(id) = row.id.as_deref().filter(|id| !id.is_empty()) else {
             self.flash("missing Claude id — not restarting", MsgLevel::Warn);
             return;
@@ -3462,6 +3473,68 @@ impl App {
             message = format!("{failed} failed to reattach — {message}");
             level = MsgLevel::Error;
         }
+        self.act_force_refresh();
+        self.flash(message, level);
+    }
+
+    fn restart_selected_pane_session(&mut self, row: &Session) {
+        if self.refuse_codex_open(row.provider) {
+            return;
+        }
+        let found = restart::session_panes(
+            &self.restart_tabs(),
+            &self.panes,
+            self.own_pane.as_ref(),
+            row.provider,
+            &row.session_id,
+        );
+        if found.conflict {
+            self.flash("provider conflict in pane map", MsgLevel::Warn);
+            return;
+        }
+        if found.targets.is_empty() {
+            let msg = if found.shell {
+                "pane is running a shell — not restarting"
+            } else {
+                "not open"
+            };
+            self.flash(msg, MsgLevel::Warn);
+            return;
+        }
+        let codex = if row.provider == Provider::Codex {
+            self.codex.settings.config().ok()
+        } else {
+            None
+        };
+        let shell_cmd = match agents::attach_pane_cmd(row, codex.as_ref()) {
+            Ok(cmd) => cmd,
+            Err(err) => {
+                self.flash(agents_msg(&err), MsgLevel::Warn);
+                return;
+            }
+        };
+        let mut restarted = 0usize;
+        let mut failed = 0usize;
+        for pane in &found.targets {
+            if (self.respawn)(&self.tmux_session, pane, &shell_cmd).is_ok() {
+                restarted += 1;
+            } else {
+                failed += 1;
+            }
+        }
+        if restarted > 0
+            && found.active
+            && row.provider == Provider::Agy
+            && row.status == model::Status::Busy
+        {
+            self.unread_turn_stopped(Provider::Agy, &row.session_id);
+        }
+        let label = session_label(row);
+        let (message, level) = match (restarted, failed) {
+            (_, 0) => (format!("restarted {label}"), MsgLevel::Info),
+            (0, _) => (format!("restart failed for {label}"), MsgLevel::Error),
+            (_, n) => (format!("{n} failed to respawn — restarted {label}"), MsgLevel::Error),
+        };
         self.act_force_refresh();
         self.flash(message, level);
     }

@@ -1106,6 +1106,150 @@ fn single_r_reconnects_only_the_selected_claude_panes_after_the_window() {
 }
 
 #[test]
+fn single_r_respawns_pi_codex_and_agy_panes_with_their_resume_commands() {
+    let mut pi_row = row();
+    pi_row.provider = Provider::Pi;
+    pi_row.codex = None;
+    pi_row.kind = model::Kind::Interactive;
+    pi_row.id = Some("pi123456".into());
+    pi_row.session_id = "/tmp/sessions/pi-one.jsonl".into();
+    pi_row.name = "Pi session".into();
+
+    let codex_row = row();
+
+    let mut agy_row = row();
+    agy_row.provider = Provider::Agy;
+    agy_row.codex = None;
+    agy_row.kind = model::Kind::Interactive;
+    agy_row.id = Some("a1a1a1a1".into());
+    agy_row.session_id = "a1a1a1a1-0000-4000-8000-000000000001".into();
+    agy_row.cwd = "/tmp/my agy".into();
+    agy_row.name = "Agy task".into();
+    agy_row.status = Status::Busy;
+
+    with_sidebar(|a, server| {
+        let pi_pane = map_pane(a, server, 1, &pi_row, "");
+        let codex_pane = map_pane(a, server, 1, &codex_row, "");
+        let agy_pane = map_pane(a, server, 1, &agy_row, "");
+        a.respawn = tmux::respawn_pane;
+        agents::test_spawn::reset();
+
+        let select = |a: &mut App, provider: Provider, id: &str| {
+            let pos = a
+                .rows
+                .iter()
+                .position(|r| matches!(r, Row::Session { idx } if a.sessions[*idx].provider == provider && a.sessions[*idx].session_id == id))
+                .expect("session row");
+            a.selected = pos;
+        };
+
+        // 1. Pi
+        a.sessions = vec![pi_row.clone(), codex_row.clone(), agy_row.clone()];
+        a.rebuild_rows();
+        select(a, Provider::Pi, &pi_row.session_id);
+        assert_eq!(press(a, 'R'), Action::Redraw);
+        let deadline = a.restart_press.as_ref().unwrap().0;
+        assert!(a.tick_restart(deadline));
+        {
+            let s = server.borrow();
+            let calls = s.calls("respawn-pane");
+            assert_eq!(calls.len(), 1);
+            assert!(calls[0].contains(&pi_pane));
+            assert!(calls[0].last().unwrap().contains("--session"));
+            assert!(calls[0].last().unwrap().contains(&pi_row.session_id));
+        }
+
+        // 2. Codex (guard blocks when open_rejected, succeeds once cleared)
+        a.codex.open_rejected = true;
+        select(a, Provider::Codex, &codex_row.session_id);
+        assert_eq!(press(a, 'R'), Action::Redraw);
+        let deadline = a.restart_press.as_ref().unwrap().0;
+        assert!(a.tick_restart(deadline));
+        assert_eq!(server.borrow().calls("respawn-pane").len(), 1);
+        assert!(a.message.as_ref().unwrap().0.contains("loopback"));
+
+        a.codex.open_rejected = false;
+        assert_eq!(press(a, 'R'), Action::Redraw);
+        let deadline = a.restart_press.as_ref().unwrap().0;
+        assert!(a.tick_restart(deadline));
+        {
+            let s = server.borrow();
+            let calls = s.calls("respawn-pane");
+            assert_eq!(calls.len(), 2);
+            assert!(calls[1].contains(&codex_pane));
+            assert!(calls[1].last().unwrap().contains("CODEX_REMOTE_TOKEN"));
+            assert!(calls[1].last().unwrap().contains(&codex_row.session_id));
+        }
+
+        // 3. agy (includes workspace cd and suppresses unread for interrupted busy turn)
+        a.observe_turns(Provider::Agy, std::slice::from_ref(&agy_row));
+        select(a, Provider::Agy, &agy_row.session_id);
+        assert_eq!(press(a, 'R'), Action::Redraw);
+        let deadline = a.restart_press.as_ref().unwrap().0;
+        assert!(a.tick_restart(deadline));
+        {
+            let s = server.borrow();
+            let calls = s.calls("respawn-pane");
+            assert_eq!(calls.len(), 3);
+            assert!(calls[2].contains(&agy_pane));
+            let cmd = calls[2].last().unwrap();
+            assert!(cmd.contains("--conversation"));
+            assert!(cmd.contains(&agy_row.session_id));
+            assert!(cmd.contains("cd '/tmp/my agy' && "));
+        }
+        let mut agy_idle = agy_row.clone();
+        agy_idle.status = Status::Idle;
+        a.observe_turns(Provider::Agy, &[agy_idle]);
+        assert!(!a.is_unread(Provider::Agy, &agy_row.session_id), "respawned busy agy turn is not marked unread");
+        assert!(agents::test_spawn::calls().is_empty(), "non-Claude R never calls claude");
+    });
+}
+
+#[test]
+fn single_r_revives_parked_pane_skips_shell_and_reports_not_open() {
+    let mut pi_row = row();
+    pi_row.provider = Provider::Pi;
+    pi_row.codex = None;
+    pi_row.kind = model::Kind::Interactive;
+    pi_row.id = Some("pi123456".into());
+    pi_row.session_id = "/tmp/sessions/pi-parked.jsonl".into();
+    pi_row.name = "Pi parked".into();
+
+    with_sidebar(|a, server| {
+        a.respawn = tmux::respawn_pane;
+        a.sessions = vec![pi_row.clone()];
+        a.rebuild_rows();
+        a.select_first();
+
+        // Not open: refuses cleanly with no respawn.
+        assert_eq!(press(a, 'R'), Action::Redraw);
+        let deadline = a.restart_press.as_ref().unwrap().0;
+        assert!(a.tick_restart(deadline));
+        assert!(server.borrow().calls("respawn-pane").is_empty());
+        assert_eq!(a.message.as_ref().unwrap().0, "not open");
+
+        // Shell pane: never respawned.
+        let pane = map_pane(a, server, 1, &pi_row, tmux::LATCH_SHELL);
+        assert_eq!(press(a, 'R'), Action::Redraw);
+        let deadline = a.restart_press.as_ref().unwrap().0;
+        assert!(a.tick_restart(deadline));
+        assert!(server.borrow().calls("respawn-pane").is_empty());
+        assert!(a.message.as_ref().unwrap().0.contains("shell"));
+
+        // Parked pane (detached = "1", not shell): revived in place.
+        server.borrow_mut().panes.iter_mut().find(|p| p.id == pane).unwrap().latch = tmux::LATCH_PARKED.into();
+        assert_eq!(press(a, 'R'), Action::Redraw);
+        let deadline = a.restart_press.as_ref().unwrap().0;
+        assert!(a.tick_restart(deadline));
+        let s = server.borrow();
+        let calls = s.calls("respawn-pane");
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].contains(&pane));
+        assert!(calls[0].last().unwrap().contains(&pi_row.session_id));
+    });
+}
+
+#[test]
 fn rr_from_a_codex_row_restarts_only_sidebars_and_claude_and_reports_each_skip_once() {
     with_sidebar(|a, server| {
         map_pane(a, server, 1, &row(), "");
